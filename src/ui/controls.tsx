@@ -275,6 +275,28 @@ export function NumberInput(props: {
   suffix?: string;
 }): React.ReactElement {
   const id = React.useId();
+  const formatted = Number.isFinite(props.value) ? String(props.value) : '';
+  const [draft, setDraft] = React.useState(formatted);
+  const focusedRef = React.useRef(false);
+  const cancelBlurRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!focusedRef.current) setDraft(formatted);
+  }, [formatted]);
+
+  const clampAndSnap = (raw: number): number => {
+    let next = raw;
+    if (props.min !== undefined) next = Math.max(props.min, next);
+    if (props.max !== undefined) next = Math.min(props.max, next);
+    if (props.step && props.step > 0) {
+      const base = props.min ?? 0;
+      next = base + Math.round((next - base) / props.step) * props.step;
+      if (props.min !== undefined) next = Math.max(props.min, next);
+      if (props.max !== undefined) next = Math.min(props.max, next);
+    }
+    return next;
+  };
+
   return (
     <Field label={props.label} htmlFor={id}>
       <div className="tf-number-row">
@@ -282,11 +304,55 @@ export function NumberInput(props: {
           id={id}
           className="tf-input"
           type="number"
-          value={Number.isFinite(props.value) ? props.value : ''}
+          inputMode="numeric"
+          value={draft}
           min={props.min}
           max={props.max}
           step={props.step ?? 1}
-          onChange={(event) => props.onChange(Number(event.target.value))}
+          onFocus={() => {
+            focusedRef.current = true;
+            cancelBlurRef.current = false;
+          }}
+          onBlur={() => {
+            focusedRef.current = false;
+            if (cancelBlurRef.current) {
+              cancelBlurRef.current = false;
+              setDraft(formatted);
+              return;
+            }
+            const trimmed = draft.trim();
+            const parsed = Number(trimmed);
+            if (trimmed === '' || !Number.isFinite(parsed)) {
+              setDraft(formatted);
+              return;
+            }
+            const next = clampAndSnap(parsed);
+            setDraft(String(next));
+            if (next !== props.value) props.onChange(next);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.currentTarget.blur();
+            } else if (event.key === 'Escape') {
+              cancelBlurRef.current = true;
+              setDraft(formatted);
+              event.currentTarget.blur();
+            }
+          }}
+          onChange={(event) => {
+            const raw = event.target.value;
+            setDraft(raw);
+            const trimmed = raw.trim();
+            if (trimmed === '') return;
+            const parsed = Number(trimmed);
+            if (!Number.isFinite(parsed)) return;
+            const inMin = props.min === undefined || parsed >= props.min;
+            const inMax = props.max === undefined || parsed <= props.max;
+            // Only emit live updates when already inside the valid range so
+            // intermediate digits (e.g. typing "2" on the way to "2560") never
+            // get clamped mid-keystroke.
+            if (inMin && inMax) props.onChange(parsed);
+          }}
         />
         {props.suffix && <span className="tf-suffix">{props.suffix}</span>}
       </div>

@@ -399,14 +399,15 @@ export class HitEffects {
   }
 
   /**
-   * User-tuned Phigros flat geometric hit effect — preserved verbatim.
+   * User-tuned Phigros flat geometric hit effect (unit-linear scaling so preview
+   * and exported resolutions match 1:1 while preserving the exact 1080p geometry).
    */
   private drawPhigros(ctx: CanvasRenderingContext2D, item: EffectInstance, t: number, unit: number): void {
     const p = clamp01(t);
     const life = 1 - p;
     const intensity = item.intensity;
     const grow = easeOutQuint(p);
-    const scale = unit * (0.72 + intensity * 0.42);
+    const scale = 0.72 + intensity * 0.42;
     // Phigros is flat geometry: thin outlines, translucent flat discs and
     // square shards. No additive glow, no starburst.
     ctx.globalCompositeOperation = 'source-over';
@@ -428,7 +429,7 @@ export class HitEffects {
     // Rotated square / diamond frame, slightly larger than the square.
     ctx.globalAlpha = life * 0.58;
     ctx.strokeStyle = item.accent;
-    ctx.lineWidth = Math.max(2, unit * 3);
+    ctx.lineWidth = Math.max(1, unit * 3);
     const diamond = square * 0.74;
     ctx.beginPath();
     ctx.moveTo(0, -diamond);
@@ -441,14 +442,14 @@ export class HitEffects {
     // Axis-aligned square frame.
     ctx.globalAlpha = life * 0.95;
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = Math.max(2.4, unit * 3.8);
+    ctx.lineWidth = Math.max(1, unit * 3.8);
     ctx.strokeRect(-square / 2, -square / 2, square, square);
 
     // Two opposite arcs, slowly rotating; the broken ring from the close-up.
     ctx.save();
     ctx.rotate(p * 2.4 + (item.seed % 360) * Math.PI / 1800);
     const arcRadius = square * 0.62;
-    ctx.lineWidth = Math.max(2.6, unit * 5);
+    ctx.lineWidth = Math.max(1, unit * 5);
     ctx.lineCap = 'round';
     for (let i = 0; i < 2; i += 1) {
       ctx.globalAlpha = life * (i === 0 ? 0.95 : 0.72);

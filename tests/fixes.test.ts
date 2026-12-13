@@ -11,6 +11,7 @@ import {
   noteHitPoint,
   visibleBeatGuideTickRange,
 } from '../core/render/lane';
+import { HitEffects } from '../core/render/effects';
 import { APPEARANCE_PRESETS, DEFAULT_SETTINGS } from '../core/types';
 import { buildNoteDensity } from '../src/storage';
 import type { LaneNote, TrackScore } from '../core/types';
@@ -165,4 +166,68 @@ test('horizontal orientation mirrors traditional guitar tab (high E on top, scro
   const hitPt = noteHitPoint(geometry, 6);
   assert.equal(hitPt.x, geometry.hitX);
   assert.equal(hitPt.y, geometry.stringYs[5]);
+});
+
+test('phigros hit effect scales linearly with canvas unit across preview and export resolutions', () => {
+  const measureAtUnit = (unit: number) => {
+    const effects = new HitEffects();
+    effects.spawn(500 * unit, 800 * unit, '#3ee8ff', '#ff5cc8', 1000, 'phigros', 0.8, 0.7);
+    const arcs: number[] = [];
+    const rects: number[] = [];
+    const fakeCtx = {
+      save() {},
+      restore() {},
+      translate() {},
+      rotate() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      fill() {},
+      stroke() {},
+      fillRect() {},
+      drawImage() {},
+      arc(_x: number, _y: number, r: number) { arcs.push(r); },
+      strokeRect(_x: number, _y: number, w: number) { rects.push(w); },
+      globalCompositeOperation: 'source-over',
+      lineJoin: 'miter',
+      lineCap: 'butt',
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D;
+    effects.draw(fakeCtx, 1200, { unit, hitY: 800 * unit, hitX: 500 * unit, orientation: 'vertical' });
+    return { haloR: arcs[0], discR: arcs[1], arcR: arcs[2], squareW: rects[0] };
+  };
+
+  const preview = measureAtUnit(0.5);
+  const fullHd = measureAtUnit(1.0);
+  const uhd4k = measureAtUnit(2.0);
+
+  assert.ok(Math.abs(preview.haloR / fullHd.haloR - 0.5) < 1e-6, 'preview halo radius scales 1:1 with unit');
+  assert.ok(Math.abs(uhd4k.haloR / fullHd.haloR - 2.0) < 1e-6, '4K halo radius scales 1:1 with unit');
+  assert.ok(Math.abs(preview.squareW / fullHd.squareW - 0.5) < 1e-6, 'preview square scales 1:1 with unit');
+  assert.ok(Math.abs(uhd4k.squareW / fullHd.squareW - 2.0) < 1e-6, '4K square scales 1:1 with unit');
+  assert.ok(Math.abs(preview.arcR / fullHd.arcR - 0.5) < 1e-6, 'preview arc scales 1:1 with unit');
+});
+
+test('high scroll speeds up to 2400 px/s and 720 px/beat are preserved by computeGeometry', () => {
+  const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  settings.layout.pxPerSecond = 2400;
+  settings.layout.pxPerBeat = 720;
+  const track: TrackScore = {
+    info: {
+      index: 0, name: 'Guitar', instrument: 'Standard', stringCount: 6,
+      tuning: [64, 59, 55, 50, 45, 40], noteCount: 0, isPercussion: false, isStringed: true,
+    },
+    notes: [],
+  };
+  const g1080 = computeGeometry(1920, 1080, track, settings);
+  assert.ok(Math.abs(g1080.pxPerMs - 2.4) < 1e-6, '2400 px/s maps to 2.4 px/ms at 1080p');
+  assert.ok(Math.abs(g1080.pxPerTick * 960 - 720) < 1e-6, '720 px/beat maps to 720 px per quarter note');
+
+  const g4k = computeGeometry(3840, 2160, track, settings);
+  assert.ok(Math.abs(g4k.unit - 2.0) < 1e-6, '4K canvas unit is 2.0');
+  assert.ok(Math.abs(g4k.pxPerMs - 4.8) < 1e-6, '4K pxPerMs scales linearly with unit');
 });

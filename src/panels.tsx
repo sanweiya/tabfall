@@ -89,7 +89,7 @@ export const LayoutPanel = React.memo(function LayoutPanel(props: LayoutPanelPro
             value={layout.pxPerBeat}
             defaultValue={DEFAULT_LAYOUT.pxPerBeat}
             min={50}
-            max={360}
+            max={720}
             step={5}
             unit="px"
             display={(value) => `${value} px/拍`}
@@ -102,7 +102,7 @@ export const LayoutPanel = React.memo(function LayoutPanel(props: LayoutPanelPro
             value={layout.pxPerSecond}
             defaultValue={DEFAULT_LAYOUT.pxPerSecond}
             min={80}
-            max={900}
+            max={2400}
             step={10}
             unit="px/s"
             display={(value) => `${value} px/秒`}
@@ -740,8 +740,24 @@ export const VideoPanel = React.memo(function VideoPanel(props: VideoPanelProps)
         />
         {customSize && (
           <div className="tf-grid-2">
-            <NumberInput label="宽" value={video.width} min={320} max={4096} step={2} suffix="px" onChange={(value) => props.onVideo({ width: Math.max(320, Math.round((value || 1920) / 2) * 2) })} />
-            <NumberInput label="高" value={video.height} min={320} max={4096} step={2} suffix="px" onChange={(value) => props.onVideo({ height: Math.max(320, Math.round((value || 1080) / 2) * 2) })} />
+            <NumberInput
+              label="宽"
+              value={video.width}
+              min={320}
+              max={4096}
+              step={2}
+              suffix="px"
+              onChange={(value) => props.onVideo({ width: Math.min(4096, Math.max(320, Math.round((value || 1920) / 2) * 2)) })}
+            />
+            <NumberInput
+              label="高"
+              value={video.height}
+              min={320}
+              max={4096}
+              step={2}
+              suffix="px"
+              onChange={(value) => props.onVideo({ height: Math.min(4096, Math.max(320, Math.round((value || 1080) / 2) * 2)) })}
+            />
           </div>
         )}
       </CollapsibleGroup>

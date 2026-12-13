@@ -170,7 +170,7 @@ export function computeGeometry(
   const orientation: LaneOrientation = layout.orientation === 'horizontal' ? 'horizontal' : 'vertical';
   const horizontal = orientation === 'horizontal';
   const stringCount = Math.max(1, track.info.stringCount || 6);
-  const unit = clamp(Math.min(width, height) / 1080, 0.35, 3.2);
+  const unit = clamp(Math.min(width, height) / 1080, 0.2, 4.0);
   const portrait = height > width * 1.04;
   const baseGap = horizontal
     ? (portrait ? 84 : 96) * unit
@@ -237,8 +237,8 @@ export function computeGeometry(
     noteW,
     noteH,
     fontSize: noteH * 0.6,
-    pxPerTick: clamp(layout.pxPerBeat, 30, 500) * unit / TICKS_PER_QUARTER,
-    pxPerMs: clamp(layout.pxPerSecond, 30, 1200) * unit / 1000,
+    pxPerTick: clamp(layout.pxPerBeat, 30, 1200) * unit / TICKS_PER_QUARTER,
+    pxPerMs: clamp(layout.pxPerSecond, 30, 3000) * unit / 1000,
     hudPad: 28 * unit,
     titleSize: 42 * unit * clamp(settings.appearance.titleSize, 0.6, 2),
     metaSize: 14.5 * unit,
