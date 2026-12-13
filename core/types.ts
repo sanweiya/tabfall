@@ -1,9 +1,10 @@
 /** Public data model shared by the parser, renderer, UI and exporter. */
 
 export type SpacingMode = 'beat' | 'time';
+export type LaneOrientation = 'vertical' | 'horizontal';
 export type NoteShape = 'capsule' | 'circle' | 'square' | 'text' | 'diamond';
-export type NoteColorMode = 'string' | 'accent' | 'technique';
-export type HitEffectKind = 'phigros' | 'smoke' | 'spark' | 'none';
+export type NoteColorMode = 'uniform' | 'voice' | 'key';
+export type HitEffectKind = 'phigros' | 'smoke' | 'spark' | 'ripple' | 'prism' | 'cyber' | 'none';
 export type TailMode = 'off' | 'long' | 'all';
 export type SmoothLookahead = 'off' | 'conservative' | 'normal' | 'aggressive';
 export type StringOrder = 'high-right' | 'high-left';
@@ -76,6 +77,12 @@ export interface LaneNote {
   velocity: number;
   barIndex: number;
   beatIndex: number;
+  /** alphaTab voice index inside the bar (0 = upper/melody voice, 1 = lower/bass voice, ...). */
+  voiceIndex: number;
+  /** MasterBar key signature (-7..+7 in circle of fifths, 0 = C major / A minor). */
+  keySignature: number;
+  /** MasterBar key signature mode (0 = Major, 1 = Minor). */
+  keySignatureType: number;
   occurrence: number;
   /** Number of notes sounding at the same instant (a chord has > 1). */
   chordSize: number;
@@ -98,6 +105,8 @@ export interface ProjectSettings {
 }
 
 export interface LayoutSettings {
+  /** Lane scrolling direction: 'vertical' (top->bottom) or 'horizontal' (traditional tab right->left). */
+  orientation: LaneOrientation;
   /** Spacing mode: beat-linear (musical length) or time-linear (seconds). */
   spacing: SpacingMode;
   /** Pixels per quarter note at a 1080 px reference height (beat mode). */
@@ -150,7 +159,11 @@ export interface AppearanceSettings {
   noteRadius: number;
   noteShape: NoteShape;
   noteColorMode: NoteColorMode;
-  /** Twelve colours; the first six map to strings 1..6. */
+  /** Four colours for GP voices (Voice 1 upper .. Voice 4). */
+  voiceColors: string[];
+  /** Twelve colours mapped to the 12 tonic pitch classes (C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B). */
+  keyColors: string[];
+  /** Kept for backward compatibility with older stored settings. */
   stringColors: string[];
   noteTextColor: string;
   noteAutoText: boolean;
@@ -169,6 +182,10 @@ export interface AppearanceSettings {
   mergeNearShapes: boolean;
   /** Merge when the note centers are within this many note heights. */
   mergeDistance: number;
+  /** Draw a luminous horizontal strum bar linking simultaneous chord notes. */
+  showChordBridges: boolean;
+  /** Render subtle atmospheric stage light beams and depth motes (non-black mode). */
+  stageAtmosphere: boolean;
   tailMode: TailMode;
   tailWidth: number;
   tailOpacity: number;
@@ -234,6 +251,7 @@ export interface AppStatus {
 }
 
 export const DEFAULT_LAYOUT: LayoutSettings = {
+  orientation: 'vertical',
   spacing: 'beat',
   pxPerBeat: 150,
   pxPerSecond: 300,
@@ -249,20 +267,37 @@ export const DEFAULT_LAYOUT: LayoutSettings = {
   perspectiveAngle: 20,
 };
 
+export const DEFAULT_KEY_COLORS: string[] = [
+  '#3ee8ff', // C
+  '#ff6b9d', // C# / Db
+  '#ffd166', // D
+  '#a78bfa', // Eb / D#
+  '#5ef2b6', // E
+  '#ff9457', // F
+  '#64b5ff', // F# / Gb
+  '#ff5fd2', // G
+  '#7ee874', // Ab / G#
+  '#ffbe55', // A
+  '#7c8cff', // Bb / A#
+  '#ff6e6e', // B
+];
+
+export const DEFAULT_VOICE_COLORS: string[] = ['#3ee8ff', '#ff5fd2', '#ffd166', '#5ef2b6'];
+
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   preset: 'neon-cyan',
   backgroundMode: 'gradient',
-  backgroundTop: '#05080f',
-  backgroundBottom: '#0b1526',
+  backgroundTop: '#040812',
+  backgroundBottom: '#0a162b',
   backgroundImage: null,
   backgroundImageDim: 0.45,
   backgroundImageBlur: 8,
-  lanePanel: 0.34,
-  laneGlow: 0.75,
+  lanePanel: 0.36,
+  laneGlow: 0.78,
   accent: '#3ee8ff',
   accent2: '#ff4fd8',
 
-  stringColor: '#a9c4d8',
+  stringColor: '#9fc0d9',
   stringWidth: 1.25,
   stringOpacity: 0.32,
   showStringLabels: false,
@@ -273,8 +308,10 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   noteHeight: 1,
   noteRadius: 0.28,
   noteShape: 'capsule',
-  noteColorMode: 'string',
-  stringColors: ['#3ee8ff', '#7cf7b0', '#ffd166', '#ff8f5e', '#ff6ad5', '#a78bfa', '#f6f7fb', '#f6f7fb'],
+  noteColorMode: 'voice',
+  voiceColors: [...DEFAULT_VOICE_COLORS],
+  keyColors: [...DEFAULT_KEY_COLORS],
+  stringColors: ['#3ee8ff', '#5ef2b6', '#ffd166', '#ff8c5a', '#ff5fd2', '#9e86ff', '#f6f7fb', '#f6f7fb'],
   noteTextColor: '#ffffff',
   noteAutoText: true,
   noteGlow: 0.7,
@@ -287,6 +324,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   connectionStyle: 'ribbon',
   mergeNearShapes: true,
   mergeDistance: 1.6,
+  showChordBridges: true,
+  stageAtmosphere: true,
   tailMode: 'long',
   tailWidth: 0.5,
   tailOpacity: 0.42,
@@ -344,13 +383,16 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
     id: 'neon-cyan',
     label: '霓虹青',
     patch: {
-      backgroundTop: '#05080f', backgroundBottom: '#0b1526',
-      lanePanel: 0.34, laneGlow: 0.75, accent: '#3ee8ff', accent2: '#ff4fd8',
-      stringColor: '#a9c4d8', stringOpacity: 0.32, stringWidth: 1.25,
-      stringColors: ['#3ee8ff', '#7cf7b0', '#ffd166', '#ff8f5e', '#ff6ad5', '#a78bfa', '#f6f7fb', '#f6f7fb'],
-      noteColorMode: 'string', noteTextColor: '#ffffff', noteGlow: 0.7,
-      hitLineColor: '#3ee8ff', hitLineGlow: 0.9, hitEffect: 'phigros',
-      hitFlash: 0.6, showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
+      backgroundMode: 'gradient',
+      backgroundTop: '#040812', backgroundBottom: '#0a162b',
+      lanePanel: 0.36, laneGlow: 0.78, accent: '#3ee8ff', accent2: '#ff4fd8',
+      stringColor: '#9fc0d9', stringOpacity: 0.32, stringWidth: 1.25,
+      voiceColors: ['#3ee8ff', '#ff5fd2', '#ffd166', '#5ef2b6'],
+      stringColors: ['#3ee8ff', '#5ef2b6', '#ffd166', '#ff8c5a', '#ff5fd2', '#9e86ff', '#f6f7fb', '#f6f7fb'],
+      noteTextColor: '#ffffff', noteAutoText: true, noteGlow: 0.72,
+      hitLineColor: '#3ee8ff', hitLineGlow: 0.92, hitEffect: 'phigros',
+      hitFlash: 0.62, showChordBridges: true, stageAtmosphere: true,
+      showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
       watermark: 'TABFALL', combo: false,
     },
   },
@@ -358,13 +400,16 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
     id: 'cyber-pink',
     label: '赛博粉',
     patch: {
-      backgroundTop: '#120617', backgroundBottom: '#230a2b',
-      lanePanel: 0.4, laneGlow: 0.9, accent: '#ff4fd8', accent2: '#7cf7ff',
-      stringColor: '#e7b9e8', stringOpacity: 0.36, stringWidth: 1.3,
-      stringColors: ['#ff7ce5', '#ff9bb0', '#ffd166', '#ffb86b', '#b98cff', '#66e6ff', '#ffffff', '#ffffff'],
-      noteColorMode: 'string', noteTextColor: '#160614', noteAutoText: true, noteGlow: 0.85,
-      hitLineColor: '#ff4fd8', hitLineGlow: 1, hitEffect: 'phigros',
-      hitFlash: 0.75, showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
+      backgroundMode: 'gradient',
+      backgroundTop: '#0e0517', backgroundBottom: '#210a2d',
+      lanePanel: 0.42, laneGlow: 0.9, accent: '#ff4fd8', accent2: '#5cf0ff',
+      stringColor: '#e4b3e8', stringOpacity: 0.36, stringWidth: 1.3,
+      voiceColors: ['#ff6ce0', '#5ce6ff', '#ffd166', '#b884ff'],
+      stringColors: ['#ff6ce0', '#ff8eb0', '#ffd166', '#ff9e66', '#b884ff', '#5ce6ff', '#ffffff', '#ffffff'],
+      noteTextColor: '#160614', noteAutoText: true, noteGlow: 0.84,
+      hitLineColor: '#ff4fd8', hitLineGlow: 1, hitEffect: 'cyber',
+      hitFlash: 0.75, showChordBridges: true, stageAtmosphere: true,
+      showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
       watermark: 'TABFALL', combo: true,
     },
   },
@@ -372,41 +417,67 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
     id: 'midnight-gold',
     label: '暗夜金',
     patch: {
-      backgroundTop: '#0a0803', backgroundBottom: '#1a1408',
-      lanePanel: 0.38, laneGlow: 0.6, accent: '#f6c453', accent2: '#ff8f5e',
-      stringColor: '#cbb88d', stringOpacity: 0.3, stringWidth: 1.2,
-      stringColors: ['#f6c453', '#ffd98a', '#ffefc2', '#ff9e6b', '#e8c07a', '#b99a5c', '#fff3cf', '#fff3cf'],
-      noteColorMode: 'string', noteTextColor: '#1a1204', noteAutoText: true, noteGlow: 0.6,
-      hitLineColor: '#f6c453', hitLineGlow: 0.85, hitEffect: 'smoke',
-      hitFlash: 0.5, showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
+      backgroundMode: 'gradient',
+      backgroundTop: '#090703', backgroundBottom: '#1a1308',
+      lanePanel: 0.38, laneGlow: 0.65, accent: '#f6c453', accent2: '#ff7e47',
+      stringColor: '#cbb68a', stringOpacity: 0.3, stringWidth: 1.2,
+      voiceColors: ['#f6c453', '#ff7e47', '#fff0c2', '#b88dff'],
+      stringColors: ['#f6c453', '#ffd884', '#ffebb8', '#ff925c', '#e6b86a', '#b69454', '#fff3cf', '#fff3cf'],
+      noteTextColor: '#1a1204', noteAutoText: true, noteGlow: 0.62,
+      hitLineColor: '#f6c453', hitLineGlow: 0.88, hitEffect: 'smoke',
+      hitFlash: 0.55, showChordBridges: true, stageAtmosphere: true,
+      showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
       watermark: 'TABFALL', combo: false,
     },
   },
   {
     id: 'paper',
-    label: '纸面',
+    label: '纸面和风',
     patch: {
-      backgroundTop: '#f1ece2', backgroundBottom: '#e2dacb',
-      lanePanel: 0.22, laneGlow: 0.25, accent: '#9a5b2a', accent2: '#c4472f',
-      stringColor: '#6f6658', stringOpacity: 0.42, stringWidth: 1.1,
-      stringColors: ['#b4472f', '#3f7d5a', '#9a5b2a', '#b06a1f', '#6b5a91', '#3f6f9a', '#222222', '#222222'],
-      noteColorMode: 'string', noteTextColor: '#241b10', noteAutoText: true, noteGlow: 0.15,
-      hitLineColor: '#9a5b2a', hitLineGlow: 0.5, hitEffect: 'spark',
-      hitFlash: 0.35, showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
+      backgroundMode: 'gradient',
+      backgroundTop: '#f4efe6', backgroundBottom: '#e3d9c8',
+      lanePanel: 0.24, laneGlow: 0.24, accent: '#a8532a', accent2: '#c93f32',
+      stringColor: '#6d6253', stringOpacity: 0.44, stringWidth: 1.15,
+      voiceColors: ['#c24532', '#2f7a5b', '#396b96', '#b06d24'],
+      stringColors: ['#c24532', '#2f7a5b', '#b06d24', '#396b96', '#725596', '#a84f6e', '#222222', '#222222'],
+      noteTextColor: '#241b10', noteAutoText: true, noteGlow: 0.14,
+      hitLineColor: '#a8532a', hitLineGlow: 0.48, hitEffect: 'ripple',
+      hitFlash: 0.35, showChordBridges: true, stageAtmosphere: true,
+      showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
       watermark: 'TABFALL', combo: false,
     },
   },
   {
     id: 'mono',
-    label: '极简白',
+    label: '极简银白',
     patch: {
-      backgroundTop: '#0a0a0b', backgroundBottom: '#141417',
-      lanePanel: 0.28, laneGlow: 0.35, accent: '#ffffff', accent2: '#a8a8b3',
-      stringColor: '#b9b9c4', stringOpacity: 0.34, stringWidth: 1.15,
-      stringColors: ['#ffffff', '#e6e6ee', '#cfcfda', '#ffffff', '#d7d7e2', '#bdbdc9', '#ffffff', '#ffffff'],
-      noteColorMode: 'accent', noteTextColor: '#0a0a0b', noteAutoText: true, noteGlow: 0.45,
-      hitLineColor: '#ffffff', hitLineGlow: 0.7, hitEffect: 'smoke',
-      hitFlash: 0.5, showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
+      backgroundMode: 'gradient',
+      backgroundTop: '#08090c', backgroundBottom: '#13161d',
+      lanePanel: 0.3, laneGlow: 0.38, accent: '#f4f8ff', accent2: '#89a0be',
+      stringColor: '#b9c2d0', stringOpacity: 0.34, stringWidth: 1.15,
+      voiceColors: ['#f8fbff', '#7ec4ff', '#ffd166', '#b4c1d4'],
+      stringColors: ['#f8fbff', '#dde6f2', '#c3d0e0', '#eef4fc', '#cfd9e8', '#b4c1d4', '#ffffff', '#ffffff'],
+      noteTextColor: '#090b10', noteAutoText: true, noteGlow: 0.45,
+      hitLineColor: '#ffffff', hitLineGlow: 0.72, hitEffect: 'prism',
+      hitFlash: 0.5, showChordBridges: true, stageAtmosphere: true,
+      showTitle: true, showArtist: true, showMeta: true, showProgress: true, showWatermark: true,
+      watermark: 'TABFALL', combo: false,
+    },
+  },
+  {
+    id: 'pure-black',
+    label: '纯黑叠加',
+    patch: {
+      backgroundMode: 'black',
+      backgroundTop: '#000000', backgroundBottom: '#000000',
+      lanePanel: 0, laneGlow: 0.65, accent: '#3ee8ff', accent2: '#ff4fd8',
+      stringColor: '#9fc7df', stringOpacity: 0.34, stringWidth: 1.25,
+      voiceColors: ['#3ee8ff', '#ff5fd2', '#ffd166', '#5ef2b6'],
+      stringColors: ['#3ee8ff', '#5ef2b6', '#ffd166', '#ff8c5a', '#ff5fd2', '#9e86ff', '#f6f7fb', '#f6f7fb'],
+      noteTextColor: '#081018', noteAutoText: true, noteGlow: 0.75,
+      hitLineColor: '#3ee8ff', hitLineGlow: 0.9, hitEffect: 'phigros',
+      hitFlash: 0.55, showChordBridges: true, stageAtmosphere: false,
+      showTitle: false, showArtist: false, showMeta: false, showProgress: false, showWatermark: true,
       watermark: 'TABFALL', combo: false,
     },
   },

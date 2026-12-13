@@ -7,6 +7,7 @@
 import type {
   AppearanceSettings,
   LaneNote,
+  LaneOrientation,
   LoadedScore,
   NoteShape,
   ProjectSettings,
@@ -16,16 +17,22 @@ import { TICKS_PER_QUARTER, tempoAtTick, tickAtTime, timeAtTick } from '../timel
 import type { HitEffects } from './effects';
 
 export interface LaneGeometry {
+  orientation: LaneOrientation;
   width: number;
   height: number;
   unit: number;
   stringCount: number;
   cx: number;
+  cy: number;
   gap: number;
   span: number;
   left: number;
   right: number;
+  top: number;
+  bottom: number;
   stringXs: number[];
+  stringYs: number[];
+  hitX: number;
   hitY: number;
   noteW: number;
   noteH: number;
@@ -40,6 +47,8 @@ export interface LaneGeometry {
 export interface LaneFrame {
   /** Raw score clock in ms; negative during the pre-roll. */
   clockMs: number;
+  /** Optional clock driving hit effects & hit flash (defaults to clockMs). */
+  effectClockMs?: number;
   visualTick: number;
   visualMs: number;
   scoreDurationMs: number;
@@ -55,7 +64,8 @@ export interface LaneAssets {
 interface VisibleNote {
   note: LaneNote;
   x: number;
-  headY: number;
+  y: number;
+  endX: number;
   endY: number;
   hit: boolean;
 }
@@ -157,38 +167,72 @@ export function computeGeometry(
   settings: ProjectSettings,
 ): LaneGeometry {
   const layout = settings.layout;
+  const orientation: LaneOrientation = layout.orientation === 'horizontal' ? 'horizontal' : 'vertical';
+  const horizontal = orientation === 'horizontal';
   const stringCount = Math.max(1, track.info.stringCount || 6);
   const unit = clamp(Math.min(width, height) / 1080, 0.35, 3.2);
   const portrait = height > width * 1.04;
-  const baseGap = (portrait ? 139 : 119) * unit;
-  const gap = clamp(baseGap * layout.laneWidth, 18 * unit, width * 0.19);
+  const baseGap = horizontal
+    ? (portrait ? 84 : 96) * unit
+    : (portrait ? 139 : 119) * unit;
+  const maxGap = horizontal
+    ? (height * 0.66) / Math.max(1, stringCount - 1)
+    : width * 0.19;
+  const gap = clamp(baseGap * layout.laneWidth, 18 * unit, Math.max(20 * unit, maxGap));
   const span = gap * (stringCount - 1);
-  const cx = width * (0.5 + layout.laneOffset);
-  const left = cx - span / 2;
-  const right = cx + span / 2;
-  const hitY = height * clamp(layout.hitLineRatio, 0.35, 0.96);
+
+  const cx = horizontal ? width * 0.5 : width * (0.5 + layout.laneOffset);
+  const cy = horizontal ? height * (0.53 + layout.laneOffset * 0.7) : height * 0.5;
+  const left = horizontal ? 0 : cx - span / 2;
+  const right = horizontal ? width : cx + span / 2;
+  const top = horizontal ? cy - span / 2 : 0;
+  const bottom = horizontal ? cy + span / 2 : height;
+
+  const hitRatio = clamp(layout.hitLineRatio, 0.35, 0.96);
+  const hitY = horizontal ? cy : height * hitRatio;
+  // In horizontal mode `hitLineRatio` keeps the same meaning: 0.80 = 80% lookahead
+  // space on the right, so the stationary vertical judgement line sits at 20% from left.
+  const hitX = horizontal ? width * clamp(1 - hitRatio, 0.08, 0.55) : cx;
+
   const noteScale = clamp(layout.noteScale, 0.5, 1.6);
-  const noteH = clamp(gap * 0.48 * noteScale * settings.appearance.noteHeight, 10, gap * 0.9);
-  const noteW = clamp(gap * 0.66 * noteScale * settings.appearance.noteWidth, noteH * 0.9, gap * 0.94);
+  const noteH = clamp(gap * (horizontal ? 0.56 : 0.48) * noteScale * settings.appearance.noteHeight, 10, gap * 0.9);
+  const noteW = clamp(gap * (horizontal ? 0.68 : 0.66) * noteScale * settings.appearance.noteWidth, noteH * 0.9, gap * 0.96);
+
   const stringXs: number[] = [];
+  const stringYs: number[] = [];
   for (let s = 1; s <= stringCount; s += 1) {
-    // alphaTab numbers strings from the lowest (1) to the highest, so the high
-    // string is the last one: "high-right" puts string N on the right edge.
-    stringXs.push(settings.appearance.stringOrder === 'high-right'
-      ? left + (s - 1) * gap
-      : right - (s - 1) * gap);
+    // alphaTab numbers strings from the lowest (1) to the highest (N):
+    // - Vertical "high-right": low E on left, high E on right.
+    // - Horizontal traditional tab: high E on top, low E on bottom ("high-right" = standard).
+    if (horizontal) {
+      stringXs.push(hitX);
+      stringYs.push(settings.appearance.stringOrder === 'high-right'
+        ? bottom - (s - 1) * gap
+        : top + (s - 1) * gap);
+    } else {
+      stringXs.push(settings.appearance.stringOrder === 'high-right'
+        ? left + (s - 1) * gap
+        : right - (s - 1) * gap);
+      stringYs.push(hitY);
+    }
   }
   return {
+    orientation,
     width,
     height,
     unit,
     stringCount,
     cx,
+    cy,
     gap,
     span,
     left,
     right,
+    top,
+    bottom,
     stringXs,
+    stringYs,
+    hitX,
     hitY,
     noteW,
     noteH,
@@ -199,6 +243,15 @@ export function computeGeometry(
     titleSize: 42 * unit * clamp(settings.appearance.titleSize, 0.6, 2),
     metaSize: 14.5 * unit,
   };
+}
+
+/** Shared receptor hit coordinate for a 1-based alphaTab string index. */
+export function noteHitPoint(geometry: LaneGeometry, stringNumber: number): { x: number; y: number } {
+  const col = clamp(stringNumber - 1, 0, Math.max(0, geometry.stringCount - 1));
+  if (geometry.orientation === 'horizontal') {
+    return { x: geometry.hitX, y: geometry.stringYs[col] ?? geometry.cy };
+  }
+  return { x: geometry.stringXs[col] ?? geometry.cx, y: geometry.hitY };
 }
 
 function isLightBackground(appearance: AppearanceSettings): boolean {
@@ -225,6 +278,22 @@ function mix(hex: string, target: string, amount: number): string {
   const b = parse(target);
   const t = clamp01(amount);
   return `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)}, ${Math.round(a[1] + (b[1] - a[1]) * t)}, ${Math.round(a[2] + (b[2] - a[2]) * t)})`;
+}
+
+function mixHex(hex: string, target: string, amount: number): string {
+  const parse = (value: string) => {
+    const raw = value.replace('#', '');
+    const full = raw.length === 3 ? raw.split('').map((part) => part + part).join('') : raw;
+    const n = Number.parseInt(full, 16);
+    return Number.isFinite(n) ? [(n >> 16) & 255, (n >> 8) & 255, n & 255] : [62, 232, 255];
+  };
+  const a = parse(hex);
+  const b = parse(target);
+  const t = clamp01(amount);
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
 }
 
 function luminance(hex: string): number {
@@ -311,24 +380,36 @@ export function resolvedNoteShape(note: LaneNote, appearance: AppearanceSettings
   return note.tags.includes('harmonic') && appearance.harmonicDiamond ? 'diamond' : appearance.noteShape;
 }
 
-export function laneNoteColor(note: LaneNote, appearance: AppearanceSettings): string {
-  if (appearance.noteColorMode === 'accent') return appearance.accent;
-  if (appearance.noteColorMode === 'technique') {
-    for (const tag of note.tags) {
-      if (NOTE_COLORS[tag]) return NOTE_COLORS[tag];
-    }
-    return appearance.accent;
-  }
-  const palette = appearance.stringColors;
-  if (!palette.length) return appearance.accent;
-  return palette[(note.string - 1) % palette.length];
+const KEY_TONIC_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+/** Map alphaTab (keySignature -7..+7, keySignatureType 0=Major/1=Minor) to tonic pitch class 0..11. */
+export function keyTonicIndex(keySignature: number, keySignatureType: number): number {
+  const ks = Number.isFinite(keySignature) ? Math.round(keySignature) : 0;
+  const offset = keySignatureType === 1 ? 9 : 0;
+  return (((ks * 7 + offset) % 12) + 12) % 12;
 }
 
-function techniqueColor(note: LaneNote, appearance: AppearanceSettings): string | null {
-  for (const tag of note.tags) {
-    if (NOTE_COLORS[tag]) return NOTE_COLORS[tag];
+/** Human-readable key signature label (e.g. "C", "D", "Am", "F#m"). */
+export function keySignatureLabel(keySignature: number, keySignatureType: number): string {
+  const tonic = KEY_TONIC_NAMES[keyTonicIndex(keySignature, keySignatureType)] ?? 'C';
+  return keySignatureType === 1 ? `${tonic}m` : tonic;
+}
+
+export function laneNoteColor(note: LaneNote, appearance: AppearanceSettings): string {
+  if (appearance.noteColorMode === 'uniform') return appearance.accent;
+  if (appearance.noteColorMode === 'key') {
+    const palette = appearance.keyColors;
+    if (!palette?.length) return appearance.accent;
+    const tonic = keyTonicIndex(note.keySignature ?? 0, note.keySignatureType ?? 0);
+    const base = palette[tonic % palette.length] || appearance.accent;
+    // Differentiate parallel minor keys subtly while keeping the hex format valid.
+    return note.keySignatureType === 1 ? mixHex(base, '#6d4aff', 0.24) : base;
   }
-  return null;
+  // 'voice': distinguish upper/melody voice vs lower/bass voice from GP voicing.
+  const voicePalette = appearance.voiceColors;
+  if (!voicePalette?.length) return appearance.accent;
+  const voiceIndex = Math.max(0, Number(note.voiceIndex) || 0);
+  return voicePalette[voiceIndex % voicePalette.length] || appearance.accent;
 }
 
 export function mapY(note: LaneNote, settings: ProjectSettings, frame: LaneFrame, geometry: LaneGeometry): { headY: number; endY: number } {
@@ -342,6 +423,25 @@ export function mapY(note: LaneNote, settings: ProjectSettings, frame: LaneFrame
     headY: geometry.hitY - (note.tick - frame.visualTick) * geometry.pxPerTick,
     endY: geometry.hitY - (note.endTick - frame.visualTick) * geometry.pxPerTick,
   };
+}
+
+/** Orientation-aware projection for both vertical (top->bottom) and horizontal (right->left) lanes. */
+export function mapNotePos(
+  note: LaneNote,
+  settings: ProjectSettings,
+  frame: LaneFrame,
+  geometry: LaneGeometry,
+): { x: number; y: number; endX: number; endY: number } {
+  const col = clamp(note.string - 1, 0, Math.max(0, geometry.stringCount - 1));
+  const timeMode = settings.layout.spacing === 'time';
+  const delta = timeMode ? (note.timeMs - frame.visualMs) * geometry.pxPerMs : (note.tick - frame.visualTick) * geometry.pxPerTick;
+  const endDelta = timeMode ? (note.endTimeMs - frame.visualMs) * geometry.pxPerMs : (note.endTick - frame.visualTick) * geometry.pxPerTick;
+  if (geometry.orientation === 'horizontal') {
+    const y = geometry.stringYs[col] ?? geometry.cy;
+    return { x: geometry.hitX + delta, y, endX: geometry.hitX + endDelta, endY: y };
+  }
+  const x = geometry.stringXs[col] ?? geometry.cx;
+  return { x, y: geometry.hitY - delta, endX: x, endY: geometry.hitY - endDelta };
 }
 
 /** One cached blurred backdrop per (image, frame size, blur) — see drawBackground. */
@@ -375,11 +475,117 @@ function blurredBackground(
   return canvas;
 }
 
+function drawStageAtmosphere(
+  ctx: CanvasRenderingContext2D,
+  geometry: LaneGeometry,
+  appearance: AppearanceSettings,
+  frame: LaneFrame,
+  energy: number,
+  light: boolean,
+): void {
+  const { width, height, cx, cy, hitX, hitY, span, unit, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
+  const focalX = horizontal ? hitX : cx;
+  const focalY = horizontal ? cy : hitY;
+  const pulse = clamp01(energy);
+
+  ctx.save();
+  // Soft asymmetrical chromatic stage washes add depth without competing with notes.
+  if (!light) {
+    const wash1X = horizontal ? width * 0.72 : cx - width * 0.14;
+    const wash1Y = horizontal ? cy - height * 0.22 : height * 0.18;
+    const upperWash = ctx.createRadialGradient(
+      wash1X, wash1Y, 0,
+      wash1X, wash1Y, Math.max(width, height) * 0.65,
+    );
+    upperWash.addColorStop(0, rgba(appearance.accent, 0.08 + pulse * 0.035));
+    upperWash.addColorStop(1, rgba(appearance.accent, 0));
+    ctx.fillStyle = upperWash;
+    ctx.fillRect(0, 0, width, height);
+
+    const wash2X = horizontal ? hitX + width * 0.18 : cx + width * 0.22;
+    const wash2Y = horizontal ? cy + height * 0.26 : hitY + height * 0.1;
+    const lowerWash = ctx.createRadialGradient(
+      wash2X, wash2Y, 0,
+      wash2X, wash2Y, Math.max(width, height) * 0.58,
+    );
+    lowerWash.addColorStop(0, rgba(appearance.accent2, 0.065 + pulse * 0.03));
+    lowerWash.addColorStop(1, rgba(appearance.accent2, 0));
+    ctx.fillStyle = lowerWash;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Whisper-thin geometric stage rings radiating from the judgement focal point.
+  const arcBase = Math.max(span * 0.72, Math.min(width, height) * 0.28);
+  const ringColor = light ? appearance.accent : appearance.stringColor;
+  ctx.strokeStyle = rgba(ringColor, light ? 0.065 : 0.055 + pulse * 0.025);
+  ctx.lineWidth = Math.max(0.7, unit * 1);
+  const arcStart = horizontal ? -Math.PI * 0.44 : Math.PI * 1.06;
+  const arcEnd = horizontal ? Math.PI * 0.44 : Math.PI * 1.94;
+  for (let i = 0; i < 3; i += 1) {
+    const r = arcBase * (1 + i * 0.48) + pulse * unit * (4 + i * 3);
+    ctx.beginPath();
+    ctx.arc(focalX, focalY, r, arcStart, arcEnd);
+    ctx.stroke();
+  }
+
+  // Subtle diagonal stage light beams fanning into the incoming play area.
+  const beamAlpha = light ? 0.028 : 0.034 + pulse * 0.02;
+  for (const dir of [-1, 1]) {
+    ctx.save();
+    ctx.translate(focalX, focalY);
+    ctx.rotate((horizontal ? Math.PI / 2 : 0) + dir * 0.44);
+    const beamH = Math.max(width, height) * 1.15;
+    const beamW = Math.max(span * 0.55, Math.min(width, height) * 0.22);
+    const beam = ctx.createLinearGradient(0, 0, 0, -beamH);
+    beam.addColorStop(0, rgba(dir < 0 ? appearance.accent : appearance.accent2, beamAlpha));
+    beam.addColorStop(0.55, rgba(dir < 0 ? appearance.accent : appearance.accent2, beamAlpha * 0.3));
+    beam.addColorStop(1, rgba(appearance.accent, 0));
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(-beamW * 0.12, 0);
+    ctx.lineTo(beamW * 0.12, 0);
+    ctx.lineTo(beamW, -beamH);
+    ctx.lineTo(-beamW, -beamH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Deterministic floating bokeh motes drifting along the note flow direction.
+  const tSec = (Number.isFinite(frame.clockMs) ? frame.clockMs : 0) / 1000;
+  const moteCount = 18;
+  for (let i = 0; i < moteCount; i += 1) {
+    const seed = (i + 1) * 1.61803398875;
+    const speed = 0.018 + (i % 5) * 0.006;
+    const baseAxis = ((seed * 3.17) % 1 + 1) % 1;
+    const flowNorm = ((baseAxis - tSec * speed) % 1 + 1) % 1;
+    const crossNorm = (Math.sin(seed * 19.37) * 0.5 + 0.5);
+    const x = horizontal
+      ? flowNorm * width
+      : crossNorm * width + Math.sin(tSec * 0.7 + seed * 7) * unit * 14;
+    const y = horizontal
+      ? crossNorm * height + Math.sin(tSec * 0.7 + seed * 7) * unit * 14
+      : flowNorm * height;
+    const radius = unit * (1.2 + (i % 4) * 0.9);
+    const fadeEdge = Math.sin(flowNorm * Math.PI);
+    const color = i % 3 === 0 ? appearance.accent2 : appearance.accent;
+    ctx.globalAlpha = fadeEdge * (light ? 0.14 : 0.16 + pulse * 0.08);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawBackground(
   ctx: CanvasRenderingContext2D,
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
   assets: LaneAssets,
+  frame: LaneFrame,
+  energy: number,
 ): void {
   const { width, height } = geometry;
   if (appearance.backgroundMode === 'black') {
@@ -389,8 +595,10 @@ function drawBackground(
     ctx.fillRect(0, 0, width, height);
     return;
   }
+  const light = isLightBackground(appearance);
   const gradient = ctx.createLinearGradient(0, 0, 0, height);
   gradient.addColorStop(0, appearance.backgroundTop);
+  gradient.addColorStop(0.55, mix(appearance.backgroundTop, appearance.backgroundBottom, 0.52));
   gradient.addColorStop(1, appearance.backgroundBottom);
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, width, height);
@@ -421,13 +629,17 @@ function drawBackground(
     }
   }
 
+  if (appearance.stageAtmosphere !== false) {
+    drawStageAtmosphere(ctx, geometry, appearance, frame, energy, light);
+  }
+
   // Vignette keeps the lane readable and gives the frame depth.
   const vignette = ctx.createRadialGradient(
-    width / 2, geometry.hitY * 0.72, Math.min(width, height) * 0.12,
-    width / 2, geometry.hitY * 0.72, Math.max(width, height) * 0.72,
+    width / 2, geometry.hitY * 0.72, Math.min(width, height) * 0.14,
+    width / 2, geometry.hitY * 0.72, Math.max(width, height) * 0.74,
   );
   vignette.addColorStop(0, 'rgba(0,0,0,0)');
-  vignette.addColorStop(1, 'rgba(0,0,0,0.42)');
+  vignette.addColorStop(1, light ? 'rgba(60,44,24,0.16)' : 'rgba(0,0,0,0.44)');
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, width, height);
 }
@@ -442,9 +654,9 @@ function drawEdgeSafeLaneGlow(
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
 ): void {
-  const { left, right, hitY, width, height } = geometry;
-  const cx = (left + right) / 2;
-  const cy = hitY;
+  const { left, right, top, bottom, hitX, hitY, width, height, orientation } = geometry;
+  const cx = orientation === 'horizontal' ? hitX : (left + right) / 2;
+  const cy = orientation === 'horizontal' ? (top + bottom) / 2 : hitY;
   const rx = Math.max(1, Math.min(cx, width - cx));
   const ry = Math.max(1, Math.min(cy, height - cy));
   ctx.save();
@@ -499,63 +711,317 @@ function drawLanePanel(
   ctx: CanvasRenderingContext2D,
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
+  perspective = false,
 ): void {
-  const { left, right, gap, height, hitY, width } = geometry;
+  const { left, right, top, bottom, gap, height, hitX, hitY, width, stringXs, stringYs, unit, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
   if (appearance.backgroundMode === 'black') {
     drawEdgeSafeLaneGlow(ctx, geometry, appearance);
     return;
   }
-  const pad = gap * 1.05;
-  const panelLeft = Math.max(-gap, left - pad);
-  const panelRight = Math.min(width + gap, right + pad);
+  const pad = gap * (horizontal ? 0.85 : 1.05);
   const light = isLightBackground(appearance);
-  const panelColor = light ? '#ffffff' : '#04070d';
+  const panelColor = light ? '#ffffff' : '#03060c';
 
-  const glow = ctx.createRadialGradient(
-    (left + right) / 2, hitY, 0,
-    (left + right) / 2, hitY, Math.max(gap * 7, width * 0.35),
-  );
-  glow.addColorStop(0, rgba(appearance.accent, 0.3 * appearance.laneGlow));
-  glow.addColorStop(0.55, rgba(appearance.accent2, 0.08 * appearance.laneGlow));
-  glow.addColorStop(1, rgba(appearance.accent, 0));
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, width, height);
+  if (perspective) {
+    drawEdgeSafeLaneGlow(ctx, geometry, appearance);
+  } else {
+    const glowX = horizontal ? hitX : (left + right) / 2;
+    const glowY = horizontal ? (top + bottom) / 2 : hitY;
+    const glow = ctx.createRadialGradient(
+      glowX, glowY, 0,
+      glowX, glowY, Math.max(gap * 7.2, Math.max(width, height) * 0.34),
+    );
+    glow.addColorStop(0, rgba(appearance.accent, 0.32 * appearance.laneGlow));
+    glow.addColorStop(0.52, rgba(appearance.accent2, 0.09 * appearance.laneGlow));
+    glow.addColorStop(1, rgba(appearance.accent, 0));
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   ctx.save();
+  if (horizontal) {
+    const panelTop = Math.max(-gap, top - pad);
+    const panelBottom = Math.min(height + gap, bottom + pad);
+    const panel = ctx.createLinearGradient(0, 0, width, 0);
+    panel.addColorStop(0, rgba(panelColor, appearance.lanePanel * 0.72));
+    panel.addColorStop(0.45, rgba(panelColor, appearance.lanePanel));
+    panel.addColorStop(1, rgba(panelColor, appearance.lanePanel * 0.32));
+    ctx.fillStyle = panel;
+    ctx.fillRect(0, panelTop, width, panelBottom - panelTop);
+
+    if (appearance.lanePanel > 0.05 && stringYs.length > 1) {
+      const stripeColor = light ? '#6d5738' : '#ffffff';
+      const stripeAlpha = (light ? 0.032 : 0.02) * appearance.lanePanel;
+      ctx.fillStyle = rgba(stripeColor, stripeAlpha);
+      for (let i = 0; i < stringYs.length; i += 2) {
+        const sy = stringYs[i];
+        ctx.fillRect(0, sy - gap * 0.48, width, gap * 0.96);
+      }
+    }
+
+    if (appearance.lanePanel > 0.04) {
+      const rail = ctx.createLinearGradient(0, 0, width, 0);
+      const railColor = light ? '#6a563d' : appearance.accent;
+      rail.addColorStop(0, rgba(railColor, 0));
+      rail.addColorStop(0.2, rgba(railColor, appearance.lanePanel * 0.42));
+      rail.addColorStop(0.8, rgba(railColor, appearance.lanePanel * 0.28));
+      rail.addColorStop(1, rgba(railColor, 0));
+      ctx.strokeStyle = rail;
+      ctx.lineWidth = Math.max(0.8, unit * 1.15);
+      ctx.beginPath();
+      ctx.moveTo(0, panelTop);
+      ctx.lineTo(width, panelTop);
+      ctx.moveTo(0, panelBottom);
+      ctx.lineTo(width, panelBottom);
+      ctx.stroke();
+
+      const inset = Math.max(3, unit * 4.5);
+      ctx.strokeStyle = rgba(light ? '#5c4932' : appearance.stringColor, appearance.lanePanel * 0.18);
+      ctx.lineWidth = Math.max(0.6, unit * 0.75);
+      ctx.beginPath();
+      ctx.moveTo(0, panelTop + inset);
+      ctx.lineTo(width, panelTop + inset);
+      ctx.moveTo(0, panelBottom - inset);
+      ctx.lineTo(width, panelBottom - inset);
+      ctx.stroke();
+
+      const bracketW = gap * 0.56;
+      ctx.strokeStyle = rgba(appearance.hitLineColor || appearance.accent, appearance.lanePanel * 0.55);
+      ctx.lineWidth = Math.max(1, unit * 1.5);
+      ctx.beginPath();
+      ctx.moveTo(hitX - bracketW, panelTop);
+      ctx.lineTo(hitX + bracketW, panelTop);
+      ctx.moveTo(hitX - bracketW, panelBottom);
+      ctx.lineTo(hitX + bracketW, panelBottom);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  const panelLeft = Math.max(-gap, left - pad);
+  const panelRight = Math.min(width + gap, right + pad);
   const panel = ctx.createLinearGradient(0, 0, 0, height);
-  panel.addColorStop(0, rgba(panelColor, appearance.lanePanel * 0.35));
+  panel.addColorStop(0, rgba(panelColor, appearance.lanePanel * 0.28));
   panel.addColorStop(0.55, rgba(panelColor, appearance.lanePanel));
-  panel.addColorStop(1, rgba(panelColor, appearance.lanePanel * 0.8));
+  panel.addColorStop(1, rgba(panelColor, appearance.lanePanel * 0.82));
   ctx.fillStyle = panel;
   ctx.fillRect(panelLeft, 0, panelRight - panelLeft, height);
 
+  // Alternating whisper-soft lane bands improve sight-reading across 6 strings.
+  if (appearance.lanePanel > 0.05 && stringXs.length > 1) {
+    const stripeColor = light ? '#6d5738' : '#ffffff';
+    const stripeAlpha = (light ? 0.032 : 0.02) * appearance.lanePanel;
+    ctx.fillStyle = rgba(stripeColor, stripeAlpha);
+    for (let i = 0; i < stringXs.length; i += 2) {
+      const sx = stringXs[i];
+      ctx.fillRect(sx - gap * 0.48, 0, gap * 0.96, height);
+    }
+  }
+
+  // Architectural double side rails frame the fretway cleanly.
+  if (appearance.lanePanel > 0.04) {
+    const rail = ctx.createLinearGradient(0, 0, 0, height);
+    const railColor = light ? '#6a563d' : appearance.accent;
+    rail.addColorStop(0, rgba(railColor, 0));
+    rail.addColorStop(0.22, rgba(railColor, appearance.lanePanel * 0.28));
+    rail.addColorStop(0.8, rgba(railColor, appearance.lanePanel * 0.42));
+    rail.addColorStop(1, rgba(railColor, 0));
+    ctx.strokeStyle = rail;
+    ctx.lineWidth = Math.max(0.8, unit * 1.15);
+    ctx.beginPath();
+    ctx.moveTo(panelLeft, 0);
+    ctx.lineTo(panelLeft, height);
+    ctx.moveTo(panelRight, 0);
+    ctx.lineTo(panelRight, height);
+    ctx.stroke();
+
+    // Inner secondary hairline rail + calibrated judgement-zone anchor ticks.
+    const inset = Math.max(3, unit * 4.5);
+    ctx.strokeStyle = rgba(light ? '#5c4932' : appearance.stringColor, appearance.lanePanel * 0.18);
+    ctx.lineWidth = Math.max(0.6, unit * 0.75);
+    ctx.beginPath();
+    ctx.moveTo(panelLeft + inset, 0);
+    ctx.lineTo(panelLeft + inset, height);
+    ctx.moveTo(panelRight - inset, 0);
+    ctx.lineTo(panelRight - inset, height);
+    ctx.stroke();
+
+    // Crisp side calibration brackets flanking the hit zone.
+    const bracketH = gap * 0.52;
+    ctx.strokeStyle = rgba(appearance.hitLineColor || appearance.accent, appearance.lanePanel * 0.55);
+    ctx.lineWidth = Math.max(1, unit * 1.5);
+    ctx.beginPath();
+    ctx.moveTo(panelLeft, hitY - bracketH);
+    ctx.lineTo(panelLeft, hitY + bracketH);
+    ctx.moveTo(panelRight, hitY - bracketH);
+    ctx.lineTo(panelRight, hitY + bracketH);
+    ctx.stroke();
+  }
+
   ctx.restore();
+}
+
+interface StringApproach {
+  proximity: number;
+  color: string;
 }
 
 function drawStringLines(
   ctx: CanvasRenderingContext2D,
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
+  effects: HitEffects,
+  effectClockMs: number,
+  approaches: Array<StringApproach | null>,
 ): void {
-  const { stringXs, height, unit } = geometry;
-  // On a pure-black frame the strings fade to 0 at both ends as well, so the
-  // exported clip has no bright hairline touching the frame border.
+  const { stringXs, stringYs, width, height, hitX, hitY, gap, unit, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
   const softEnds = appearance.backgroundMode === 'black';
   ctx.save();
+  const baseWidth = Math.max(0.8, appearance.stringWidth * unit * 1.15);
+  const count = horizontal ? stringYs.length : stringXs.length;
+
+  if (horizontal) {
+    const stroke = ctx.createLinearGradient(0, 0, width, 0);
+    stroke.addColorStop(0, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.18));
+    stroke.addColorStop(0.18, rgba(appearance.stringColor, appearance.stringOpacity));
+    stroke.addColorStop(0.82, rgba(appearance.stringColor, appearance.stringOpacity));
+    stroke.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.34));
+    ctx.strokeStyle = stroke;
+    for (let i = 0; i < count; i += 1) {
+      const y = stringYs[i];
+      const gauge = count > 1 ? 1.18 - (i / (count - 1)) * 0.32 : 1;
+      ctx.lineWidth = Math.max(0.75, baseWidth * gauge);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+
+      const approach = approaches[i];
+      if (approach && approach.proximity > 0.08) {
+        const p = approach.proximity;
+        const reach = Math.min((width - hitX) * 0.42, gap * 3.2);
+        const glow = ctx.createLinearGradient(hitX, y, hitX + reach, y);
+        glow.addColorStop(0, rgba(approach.color, 0.34 * p));
+        glow.addColorStop(1, rgba(approach.color, 0));
+        ctx.save();
+        ctx.strokeStyle = glow;
+        ctx.lineWidth = Math.max(1.4, baseWidth * 2.1);
+        ctx.beginPath();
+        ctx.moveTo(hitX, y);
+        ctx.lineTo(hitX + reach, y);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (appearance.hitFlash > 0.02) {
+        const flash = effects.pointFlash(effectClockMs, hitX, y, Math.max(4, gap * 0.45));
+        if (flash) {
+          const reach = Math.min((width - hitX) * 0.65, gap * 5.2);
+          const spill = Math.min(hitX - (softEnds ? 36 : 4), gap * 0.8);
+          const pulse = flash.energy * clamp01(appearance.hitFlash);
+          const beam = ctx.createLinearGradient(hitX - Math.max(4, spill), y, hitX + reach, y);
+          beam.addColorStop(0, rgba(flash.color, 0));
+          beam.addColorStop(0.14, rgba('#ffffff', 0.78 * pulse));
+          beam.addColorStop(0.32, rgba(flash.color, 0.44 * pulse));
+          beam.addColorStop(1, rgba(flash.color, 0));
+          ctx.save();
+          ctx.strokeStyle = beam;
+          ctx.lineWidth = Math.max(1.8, baseWidth * 2.8);
+          ctx.beginPath();
+          ctx.moveTo(Math.max(0, hitX - Math.max(4, spill)), y);
+          ctx.lineTo(Math.min(width, hitX + reach), y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
   const stroke = ctx.createLinearGradient(0, 0, 0, height);
-  stroke.addColorStop(0, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.4));
-  stroke.addColorStop(0.22, rgba(appearance.stringColor, appearance.stringOpacity));
-  stroke.addColorStop(0.78, rgba(appearance.stringColor, appearance.stringOpacity));
-  stroke.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.18));
+  stroke.addColorStop(0, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.34));
+  stroke.addColorStop(0.2, rgba(appearance.stringColor, appearance.stringOpacity));
+  stroke.addColorStop(0.8, rgba(appearance.stringColor, appearance.stringOpacity));
+  stroke.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.16));
   ctx.strokeStyle = stroke;
-  ctx.lineWidth = Math.max(0.8, appearance.stringWidth * unit * 1.15);
-  ctx.beginPath();
-  for (const x of stringXs) {
+  for (let i = 0; i < count; i += 1) {
+    const x = stringXs[i];
+    // Gently taper string gauge from lowest (thickest) to highest (thinnest).
+    const gauge = count > 1 ? 1.18 - (i / (count - 1)) * 0.32 : 1;
+    ctx.lineWidth = Math.max(0.75, baseWidth * gauge);
+    ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, height);
+    ctx.stroke();
+
+    // Anticipation glow as a note approaches the judgement line on this string.
+    const approach = approaches[i];
+    if (approach && approach.proximity > 0.08) {
+      const p = approach.proximity;
+      const reach = Math.min(hitY * 0.42, gap * 2.4);
+      const glow = ctx.createLinearGradient(x, hitY - reach, x, hitY);
+      glow.addColorStop(0, rgba(approach.color, 0));
+      glow.addColorStop(1, rgba(approach.color, 0.34 * p));
+      ctx.save();
+      ctx.strokeStyle = glow;
+      ctx.lineWidth = Math.max(1.4, baseWidth * 2.1);
+      ctx.beginPath();
+      ctx.moveTo(x, hitY - reach);
+      ctx.lineTo(x, hitY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Per-string resonance pulse rising from the judgement line on impact.
+    if (appearance.hitFlash > 0.02) {
+      const flash = effects.pointFlash(effectClockMs, x, hitY, Math.max(4, gap * 0.45));
+      if (flash) {
+        const reach = Math.min(hitY * 0.68, gap * 4.2);
+        const spill = Math.min(height - hitY - (softEnds ? 36 : 4), gap * 0.65);
+        const pulse = flash.energy * clamp01(appearance.hitFlash);
+        const beam = ctx.createLinearGradient(x, hitY - reach, x, hitY + Math.max(4, spill));
+        beam.addColorStop(0, rgba(flash.color, 0));
+        beam.addColorStop(0.68, rgba(flash.color, 0.44 * pulse));
+        beam.addColorStop(0.84, rgba('#ffffff', 0.78 * pulse));
+        beam.addColorStop(1, rgba(flash.color, 0));
+        ctx.save();
+        ctx.strokeStyle = beam;
+        ctx.lineWidth = Math.max(1.8, baseWidth * 2.8);
+        ctx.beginPath();
+        ctx.moveTo(x, hitY - reach);
+        ctx.lineTo(x, Math.min(height, hitY + Math.max(4, spill)));
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
   }
-  ctx.stroke();
   ctx.restore();
+}
+
+/**
+ * Compute visible half-beat guide ticks for the current frame.
+ * Larger ticks sit higher on screen (`minY`), smaller ticks sit lower (`maxY`).
+ */
+export function visibleBeatGuideTickRange(
+  visualTick: number,
+  hitY: number,
+  minY: number,
+  maxY: number,
+  pxPerTick: number,
+): { first: number; last: number; step: number } {
+  const step = TICKS_PER_QUARTER / 2;
+  const safeScale = Math.max(0.0001, pxPerTick);
+  const lowestTick = visualTick - (maxY - hitY) / safeScale;
+  const highestTick = visualTick + (hitY - minY) / safeScale;
+  return {
+    first: Math.ceil(lowestTick / step) * step,
+    last: highestTick,
+    step,
+  };
 }
 
 function drawBeatGuides(
@@ -568,40 +1034,94 @@ function drawBeatGuides(
 ): void {
   const opacity = clamp01(appearance.beatGuideOpacity);
   if (opacity <= 0.001) return;
-  const { hitY, pxPerTick, pxPerMs, left, right, gap, unit } = geometry;
+  const { hitX, hitY, pxPerTick, pxPerMs, left, right, top, bottom, width, gap, unit, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
+  const step = TICKS_PER_QUARTER / 2;
+  const beats: Array<{ pos: number; bar: boolean; quarter: boolean }> = [];
+
+  if (horizontal) {
+    const minX = hitX - gap * 0.4;
+    const maxX = width + gap;
+    if (settings.layout.spacing === 'time') {
+      const pastMs = Math.max(0, (hitX - minX) / Math.max(0.0001, pxPerMs));
+      const aheadMs = Math.max(0, (maxX - hitX) / Math.max(0.0001, pxPerMs));
+      const firstTick = tickAtTime(score.timeline, Math.max(0, frame.visualMs - pastMs));
+      const lastTick = tickAtTime(score.timeline, Math.min(score.timeline.durationMs, frame.visualMs + aheadMs));
+      for (let tick = Math.ceil(firstTick / step) * step; tick <= lastTick; tick += step) {
+        const ms = timeAtTick(score.timeline, tick);
+        const x = hitX + (ms - frame.visualMs) * pxPerMs;
+        if (x < minX || x > maxX) continue;
+        beats.push({
+          pos: x,
+          bar: Math.abs(tick % (TICKS_PER_QUARTER * 4)) < 0.5,
+          quarter: Math.abs(tick % TICKS_PER_QUARTER) < 0.5,
+        });
+      }
+    } else {
+      const safeScale = Math.max(0.0001, pxPerTick);
+      const first = Math.ceil((frame.visualTick - (hitX - minX) / safeScale) / step) * step;
+      const last = frame.visualTick + (maxX - hitX) / safeScale;
+      for (let tick = first; tick <= last; tick += step) {
+        const x = hitX + (tick - frame.visualTick) * pxPerTick;
+        if (x < minX || x > maxX) continue;
+        beats.push({
+          pos: x,
+          bar: Math.abs(tick % (TICKS_PER_QUARTER * 4)) < 0.5,
+          quarter: Math.abs(tick % TICKS_PER_QUARTER) < 0.5,
+        });
+      }
+    }
+    ctx.save();
+    ctx.strokeStyle = rgba(appearance.stringColor, opacity);
+    for (const beat of beats) {
+      ctx.globalAlpha = beat.bar ? 1 : (beat.quarter ? 0.52 : 0.24);
+      ctx.lineWidth = beat.bar ? Math.max(0.9, unit * 1.25) : Math.max(0.6, unit * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(beat.pos, top - gap * 0.26);
+      ctx.lineTo(beat.pos, bottom + gap * 0.26);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
   const maxY = hitY + gap * 0.4;
   const minY = -gap;
-  // Collect the visible quarter-note pulses (and every bar downbeat brighter).
-  const beats: Array<{ y: number; bar: boolean }> = [];
   if (settings.layout.spacing === 'time') {
-    const pastMs = Math.max(0, (hitY - maxY) / Math.max(0.0001, pxPerMs));
+    const pastMs = Math.max(0, (maxY - hitY) / Math.max(0.0001, pxPerMs));
     const aheadMs = Math.max(0, (hitY - minY) / Math.max(0.0001, pxPerMs));
     const firstTick = tickAtTime(score.timeline, Math.max(0, frame.visualMs - pastMs));
     const lastTick = tickAtTime(score.timeline, Math.min(score.timeline.durationMs, frame.visualMs + aheadMs));
-    const step = TICKS_PER_QUARTER / 2;
     for (let tick = Math.ceil(firstTick / step) * step; tick <= lastTick; tick += step) {
       const ms = timeAtTick(score.timeline, tick);
       const y = hitY - (ms - frame.visualMs) * pxPerMs;
       if (y < minY || y > maxY) continue;
-      beats.push({ y, bar: Math.abs(tick % (TICKS_PER_QUARTER * 4)) < 0.5 });
+      beats.push({
+        pos: y,
+        bar: Math.abs(tick % (TICKS_PER_QUARTER * 4)) < 0.5,
+        quarter: Math.abs(tick % TICKS_PER_QUARTER) < 0.5,
+      });
     }
   } else {
-    const first = Math.ceil((frame.visualTick - (hitY - minY) / Math.max(0.0001, pxPerTick)) / (TICKS_PER_QUARTER / 2)) * (TICKS_PER_QUARTER / 2);
-    const last = frame.visualTick + (maxY - hitY) / Math.max(0.0001, pxPerTick);
-    for (let tick = first; tick <= last; tick += TICKS_PER_QUARTER / 2) {
+    const { first, last } = visibleBeatGuideTickRange(frame.visualTick, hitY, minY, maxY, pxPerTick);
+    for (let tick = first; tick <= last; tick += step) {
       const y = hitY - (tick - frame.visualTick) * pxPerTick;
       if (y < minY || y > maxY) continue;
-      beats.push({ y, bar: Math.abs(tick % (TICKS_PER_QUARTER * 4)) < 0.5 });
+      beats.push({
+        pos: y,
+        bar: Math.abs(tick % (TICKS_PER_QUARTER * 4)) < 0.5,
+        quarter: Math.abs(tick % TICKS_PER_QUARTER) < 0.5,
+      });
     }
   }
   ctx.save();
   ctx.strokeStyle = rgba(appearance.stringColor, opacity);
-  ctx.lineWidth = Math.max(0.6, unit * 0.9);
   for (const beat of beats) {
-    ctx.globalAlpha = beat.bar ? 1 : 0.45;
+    ctx.globalAlpha = beat.bar ? 1 : (beat.quarter ? 0.52 : 0.24);
+    ctx.lineWidth = beat.bar ? Math.max(0.9, unit * 1.25) : Math.max(0.6, unit * 0.85);
     ctx.beginPath();
-    ctx.moveTo(left - gap * 0.26, beat.y);
-    ctx.lineTo(right + gap * 0.26, beat.y);
+    ctx.moveTo(left - gap * 0.26, beat.pos);
+    ctx.lineTo(right + gap * 0.26, beat.pos);
     ctx.stroke();
   }
   ctx.restore();
@@ -633,10 +1153,11 @@ function mergedPlanKey(
   appearance: AppearanceSettings,
   geometry: LaneGeometry,
 ): string {
-  // Every input the plan reads: spacing picks the distance metric, the
-  // appearance flags decide eligibility, and the geometry scales set both the
-  // merge limit and the measured distance.
+  // Every input the plan reads: orientation & spacing pick the distance metric,
+  // appearance flags decide eligibility, and geometry scales set both the merge
+  // limit and the measured distance.
   return [
+    geometry.orientation,
     settings.layout.spacing,
     appearance.mergeNearShapes ? 1 : 0,
     appearance.mergeDistance,
@@ -644,6 +1165,7 @@ function mergedPlanKey(
     appearance.connectSlide ? 1 : 0,
     appearance.noteShape,
     appearance.harmonicDiamond ? 1 : 0,
+    geometry.noteW.toFixed(3),
     geometry.noteH.toFixed(3),
     geometry.pxPerTick.toFixed(4),
     geometry.pxPerMs.toFixed(4),
@@ -703,7 +1225,8 @@ function buildMergedPlan(
     if (ra !== rb) parent.set(rb, ra);
   };
 
-  const limit = geometry.noteH * clamp(appearance.mergeDistance || 1.6, 0.5, 4);
+  const axisSize = geometry.orientation === 'horizontal' ? geometry.noteW : geometry.noteH;
+  const limit = axisSize * clamp(appearance.mergeDistance || 1.6, 0.5, 4);
   const timeMode = settings.layout.spacing === 'time';
   const eligibleShape = (note: LaneNote): boolean => {
     const shape = resolvedNoteShape(note, appearance);
@@ -757,20 +1280,76 @@ function drawMergedBodies(
   groups: MergedGroup[],
 ): void {
   if (groups.length === 0) return;
+  const horizontal = geometry.orientation === 'horizontal';
   for (const group of groups) {
-    // Group notes are sorted by tick, and a larger tick always sits higher on
-    // screen, so the first note is the lowest body point and the last the
-    // highest: cull on those two endpoints instead of mapping every member
-    // note (this runs for every group on every frame).
     const first = group.notes[0];
     const last = group.notes[group.notes.length - 1];
-    const bottomCenter = mapY(first, settings, frame, geometry).headY;
-    const topCenter = mapY(last, settings, frame, geometry).headY;
+    const pFirst = mapNotePos(first, settings, frame, geometry);
+    const pLast = mapNotePos(last, settings, frame, geometry);
+
+    if (horizontal) {
+      if (pLast.x < geometry.hitX - geometry.noteW * 2) continue;
+      if (pFirst.x > geometry.width + geometry.noteW * 3) continue;
+      const shape = resolvedNoteShape(first, appearance);
+      const bodyH = geometry.noteH;
+      const leftEdge = pFirst.x - geometry.noteW / 2;
+      const rightEdge = pLast.x + geometry.noteW / 2;
+      const bodyW = Math.max(geometry.noteW, rightEdge - leftEdge);
+      const centerX = (leftEdge + rightEdge) / 2;
+      const centerY = pFirst.y;
+      const radius = shape === 'circle'
+        ? bodyH / 2
+        : shape === 'square'
+          ? Math.min(bodyW, bodyH) * 0.1
+          : Math.min(bodyW, bodyH) * appearance.noteRadius;
+      const leftColor = laneNoteColor(first, appearance);
+      const rightColor = laneNoteColor(last, appearance);
+      const proximity = clamp01(1 - (pFirst.x - geometry.hitX) / Math.max(1, geometry.noteW * 4.5));
+      ctx.save();
+      const halo = noteGlow(leftColor);
+      if (halo && appearance.noteGlow > 0.02) {
+        const haloH = bodyH * (1.9 + appearance.noteGlow * 1.3 + proximity * 0.5);
+        const haloW = bodyW * (1.1 + appearance.noteGlow * 0.5) + haloH * 0.45;
+        ctx.globalAlpha = 0.3 + appearance.noteGlow * 0.4 + proximity * 0.25;
+        ctx.drawImage(halo, centerX - haloW / 2, centerY - haloH / 2, haloW, haloH);
+        ctx.globalAlpha = 1;
+      }
+      const gradient = ctx.createLinearGradient(leftEdge, 0, rightEdge, 0);
+      gradient.addColorStop(0, mix(leftColor, '#ffffff', 0.16));
+      gradient.addColorStop(0.5, leftColor);
+      gradient.addColorStop(1, mix(rightColor, '#000000', 0.16));
+      roundRectPath(ctx, leftEdge, centerY - bodyH / 2, bodyW, bodyH, radius);
+      ctx.fillStyle = gradient;
+      ctx.shadowColor = rgba(leftColor, 0.72);
+      ctx.shadowBlur = geometry.unit * (6 + appearance.noteGlow * 16 + proximity * 10);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.save();
+      roundRectPath(ctx, leftEdge, centerY - bodyH / 2, bodyW, bodyH, radius);
+      ctx.clip();
+      const sheen = ctx.createLinearGradient(0, centerY - bodyH / 2, 0, centerY + bodyH * 0.1);
+      sheen.addColorStop(0, 'rgba(255,255,255,0.26)');
+      sheen.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(leftEdge, centerY - bodyH / 2, bodyW, bodyH * 0.6);
+      ctx.restore();
+
+      roundRectPath(ctx, leftEdge, centerY - bodyH / 2, bodyW, bodyH, radius);
+      ctx.strokeStyle = `rgba(255,255,255,${(0.28 + appearance.noteBorder * 0.36).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.8, geometry.unit * 1.3);
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+
+    const bottomCenter = pFirst.y;
+    const topCenter = pLast.y;
     if (bottomCenter < -geometry.noteH * 3) continue;
     if (topCenter > geometry.hitY + geometry.noteH * 2) continue;
     const positioned = group.notes.map((note) => ({
       note,
-      headY: mapY(note, settings, frame, geometry).headY,
+      headY: mapNotePos(note, settings, frame, geometry).y,
       hit: frame.clockMs > note.timeMs + 0.01,
     }));
     const shape = resolvedNoteShape(first, appearance);
@@ -799,11 +1378,9 @@ function drawMergedBodies(
     ctx.beginPath();
     ctx.rect(0, 0, geometry.width, geometry.hitY + geometry.noteH * 0.25);
     ctx.clip();
-    const centerX = visibleCenter(first, geometry);
+    const centerX = pFirst.x;
     const centerY = (top + bottom) / 2;
     const proximity = clamp01(1 - (geometry.hitY - bottomCenter) / Math.max(1, geometry.noteH * 4.5));
-    // The merged capsule needs the same halo as a single head; a radial sprite
-    // stretched along the body keeps the glow hugging the full shape.
     const halo = noteGlow(bottomColor);
     if (halo && appearance.noteGlow > 0.02) {
       const haloW = width * (1.9 + appearance.noteGlow * 1.3 + proximity * 0.5);
@@ -812,28 +1389,31 @@ function drawMergedBodies(
       ctx.drawImage(halo, centerX - haloW / 2, centerY - haloH / 2, haloW, haloH);
       ctx.globalAlpha = 1;
     }
-    roundRectPath(ctx, centerX - width / 2, top, width, Math.max(geometry.noteH, bottom - top), radius);
+    const bodyH = Math.max(geometry.noteH, bottom - top);
+    roundRectPath(ctx, centerX - width / 2, top, width, bodyH, radius);
     ctx.fillStyle = gradient;
     ctx.shadowColor = rgba(bottomColor, 0.72);
     ctx.shadowBlur = geometry.unit * (6 + appearance.noteGlow * 16 + proximity * 10);
     ctx.fill();
     ctx.shadowBlur = 0;
+
+    ctx.save();
+    roundRectPath(ctx, centerX - width / 2, top, width, bodyH, radius);
+    ctx.clip();
+    const sheen = ctx.createLinearGradient(centerX - width / 2, top, centerX + width / 2, top + Math.min(bodyH, geometry.noteH * 1.6));
+    sheen.addColorStop(0, 'rgba(255,255,255,0.22)');
+    sheen.addColorStop(0.55, 'rgba(255,255,255,0.06)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(centerX - width / 2, top, width, bodyH);
+    ctx.restore();
+
+    roundRectPath(ctx, centerX - width / 2, top, width, bodyH, radius);
     ctx.strokeStyle = `rgba(255,255,255,${(0.28 + appearance.noteBorder * 0.36).toFixed(3)})`;
     ctx.lineWidth = Math.max(0.8, geometry.unit * 1.3);
     ctx.stroke();
-    // A single soft inner highlight along the body makes it read as one piece.
-    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-    ctx.lineWidth = Math.max(0.8, geometry.unit * 2.2);
-    ctx.beginPath();
-    ctx.moveTo(visibleCenter(first, geometry) + width * 0.24, top + radius * 0.8);
-    ctx.lineTo(visibleCenter(first, geometry) + width * 0.24, bottom - radius * 0.8);
-    ctx.stroke();
     ctx.restore();
   }
-}
-
-function visibleCenter(note: LaneNote, geometry: LaneGeometry): number {
-  return geometry.stringXs[clamp(note.string - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
 }
 
 function drawNoteLinks(
@@ -848,6 +1428,7 @@ function drawNoteLinks(
   mergedSourceIds: Set<number>,
 ): void {
   const timeMode = settings.layout.spacing === 'time';
+  const horizontal = geometry.orientation === 'horizontal';
   const style = appearance.connectionStyle;
   for (let index = from; index < to; index += 1) {
     const note = notes[index];
@@ -857,73 +1438,91 @@ function drawNoteLinks(
     if (link.kind === 'legato' && !appearance.connectLegato) continue;
     if (link.kind === 'slide' && !appearance.connectSlide) continue;
 
-    const targetY = timeMode
-      ? geometry.hitY - (link.targetTimeMs - frame.visualMs) * geometry.pxPerMs
-      : geometry.hitY - (link.targetTick - frame.visualTick) * geometry.pxPerTick;
-    const originY = timeMode
-      ? geometry.hitY - (note.timeMs - frame.visualMs) * geometry.pxPerMs
-      : geometry.hitY - (note.tick - frame.visualTick) * geometry.pxPerTick;
     const originHit = frame.clockMs > note.timeMs + 0.01;
-    const y0 = originHit ? geometry.hitY : Math.min(originY, geometry.hitY);
-    const x0 = geometry.stringXs[clamp(note.string - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
-    const x1 = geometry.stringXs[clamp(link.targetString - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
-    const endY = targetY + geometry.noteH * 0.46;
-    if (endY >= y0 - 2) continue;
-    if (y0 > geometry.height + geometry.noteH * 2) continue;
-    if (targetY < -geometry.noteH * 8) continue;
-    if (y0 < -geometry.noteH * 8 && targetY < -geometry.noteH * 8) continue;
+    let x0: number;
+    let y0: number;
+    let x1: number;
+    let y1: number;
+    let ctrlX: number;
+    let ctrlY: number;
+
+    if (horizontal) {
+      const originX = timeMode
+        ? geometry.hitX + (note.timeMs - frame.visualMs) * geometry.pxPerMs
+        : geometry.hitX + (note.tick - frame.visualTick) * geometry.pxPerTick;
+      const targetX = timeMode
+        ? geometry.hitX + (link.targetTimeMs - frame.visualMs) * geometry.pxPerMs
+        : geometry.hitX + (link.targetTick - frame.visualTick) * geometry.pxPerTick;
+      x0 = originHit ? geometry.hitX : Math.max(originX, geometry.hitX);
+      x1 = targetX - geometry.noteW * 0.46;
+      if (x1 <= x0 + 2) continue;
+      if (x0 < -geometry.noteW * 2) continue;
+      if (targetX > geometry.width + geometry.noteW * 8) continue;
+      y0 = geometry.stringYs[clamp(note.string - 1, 0, geometry.stringYs.length - 1)] ?? geometry.cy;
+      y1 = geometry.stringYs[clamp(link.targetString - 1, 0, geometry.stringYs.length - 1)] ?? geometry.cy;
+      const sameString = Math.abs(y1 - y0) < 1;
+      const side = note.string > geometry.stringCount / 2 ? -1 : 1;
+      const bow = sameString
+        ? Math.min(geometry.noteH * 0.92, Math.abs(x1 - x0) * 0.22)
+        : Math.min(geometry.noteH * 0.7, Math.hypot(x1 - x0, y1 - y0) * 0.12);
+      ctrlX = (x0 + x1) / 2;
+      ctrlY = (y0 + y1) / 2 + side * bow;
+    } else {
+      const targetY = timeMode
+        ? geometry.hitY - (link.targetTimeMs - frame.visualMs) * geometry.pxPerMs
+        : geometry.hitY - (link.targetTick - frame.visualTick) * geometry.pxPerTick;
+      const originY = timeMode
+        ? geometry.hitY - (note.timeMs - frame.visualMs) * geometry.pxPerMs
+        : geometry.hitY - (note.tick - frame.visualTick) * geometry.pxPerTick;
+      y0 = originHit ? geometry.hitY : Math.min(originY, geometry.hitY);
+      x0 = geometry.stringXs[clamp(note.string - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
+      x1 = geometry.stringXs[clamp(link.targetString - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
+      y1 = targetY + geometry.noteH * 0.46;
+      if (y1 >= y0 - 2) continue;
+      if (y0 > geometry.height + geometry.noteH * 2) continue;
+      if (targetY < -geometry.noteH * 8) continue;
+      const sameString = Math.abs(x1 - x0) < 1;
+      const side = note.string > geometry.stringCount / 2 ? -1 : 1;
+      const bow = sameString
+        ? Math.min(geometry.noteW * 0.92, Math.abs(y1 - y0) * 0.22)
+        : Math.min(geometry.noteW * 0.7, Math.hypot(x1 - x0, y1 - y0) * 0.12);
+      ctrlX = (x0 + x1) / 2 + side * bow;
+      ctrlY = (y0 + y1) / 2;
+    }
 
     const color = laneNoteColor(note, appearance);
-    const sameString = Math.abs(x1 - x0) < 1;
-    // Bow the connector to the outside of the lane: a slur beside the capsules
-    // reads as a link, while a straight vertical band would look like a tail.
-    const side = note.string > geometry.stringCount / 2 ? -1 : 1;
-    const bow = sameString
-      ? Math.min(geometry.noteW * 0.92, Math.abs(endY - y0) * 0.22)
-      : Math.min(geometry.noteW * 0.7, Math.hypot(x1 - x0, endY - y0) * 0.12);
-    const ctrlX = (x0 + x1) / 2 + side * bow;
-    const ctrlY = (y0 + endY) / 2;
-
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, geometry.width, geometry.hitY + geometry.noteH * 0.25);
-    ctx.clip();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
     const path = () => {
       ctx.beginPath();
       ctx.moveTo(x0, y0);
-      ctx.quadraticCurveTo(ctrlX, ctrlY, x1, endY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, x1, y1);
     };
 
     if (style === 'ribbon') {
-      const gradient = ctx.createLinearGradient(x0, y0, x1, endY);
+      const gradient = ctx.createLinearGradient(x0, y0, x1, y1);
       gradient.addColorStop(0, rgba(color, originHit ? 0.18 : 0.32));
       gradient.addColorStop(0.6, rgba(color, 0.4));
       gradient.addColorStop(1, rgba(color, 0.58));
       ctx.strokeStyle = gradient;
-      ctx.lineWidth = Math.max(2, geometry.noteW * 0.2);
+      ctx.lineWidth = Math.max(2, (horizontal ? geometry.noteH : geometry.noteW) * 0.2);
       ctx.shadowColor = rgba(color, 0.42);
       ctx.shadowBlur = geometry.unit * 9;
       path();
       ctx.stroke();
       ctx.shadowBlur = 0;
-      // Two thin rails make the wide stroke read as a ribbon.
-      ctx.strokeStyle = rgba('#ffffff', 0.18);
-      ctx.lineWidth = Math.max(0.6, geometry.unit * 0.8);
-      path();
-      ctx.stroke();
-      ctx.strokeStyle = rgba('#ffffff', 0.34);
-      ctx.lineWidth = Math.max(0.6, geometry.unit * 0.9);
+      ctx.strokeStyle = rgba('#ffffff', originHit ? 0.24 : 0.42);
+      ctx.lineWidth = Math.max(0.8, (horizontal ? geometry.noteH : geometry.noteW) * 0.045);
       path();
       ctx.stroke();
     } else {
-      const gradient = ctx.createLinearGradient(x0, y0, x1, endY);
+      const gradient = ctx.createLinearGradient(x0, y0, x1, y1);
       gradient.addColorStop(0, rgba(color, originHit ? 0.26 : 0.55));
       gradient.addColorStop(1, rgba(color, 0.78));
       ctx.strokeStyle = gradient;
-      ctx.lineWidth = Math.max(1, geometry.noteW * 0.12);
+      ctx.lineWidth = Math.max(1, (horizontal ? geometry.noteH : geometry.noteW) * 0.12);
       if (style === 'dashed') ctx.setLineDash([geometry.noteH * 0.55, geometry.noteH * 0.36]);
       ctx.shadowColor = rgba(color, 0.4);
       ctx.shadowBlur = geometry.unit * 7;
@@ -934,19 +1533,121 @@ function drawNoteLinks(
     }
 
     if (link.kind === 'slide') {
-      // Arrow at the destination edge, following the curve's final tangent.
-      const angle = Math.atan2(endY - ctrlY, x1 - ctrlX);
+      const angle = Math.atan2(y1 - ctrlY, x1 - ctrlX);
       const size = Math.max(4, geometry.noteW * 0.2);
       ctx.fillStyle = rgba(color, 0.88);
       ctx.beginPath();
-      ctx.moveTo(x1, endY);
-      ctx.lineTo(x1 - Math.cos(angle - 0.42) * size, endY - Math.sin(angle - 0.42) * size);
-      ctx.lineTo(x1 - Math.cos(angle + 0.42) * size, endY - Math.sin(angle + 0.42) * size);
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 - Math.cos(angle - 0.42) * size, y1 - Math.sin(angle - 0.42) * size);
+      ctx.lineTo(x1 - Math.cos(angle + 0.42) * size, y1 - Math.sin(angle + 0.42) * size);
       ctx.closePath();
       ctx.fill();
     }
     ctx.restore();
   }
+}
+
+/**
+ * Draw a sleek luminous strum bridge connecting simultaneous chord notes
+ * (same tick & voice, chordSize >= 2) horizontally in vertical mode or
+ * vertically in horizontal mode.
+ */
+function drawChordBridges(
+  ctx: CanvasRenderingContext2D,
+  geometry: LaneGeometry,
+  appearance: AppearanceSettings,
+  visible: VisibleNote[],
+  light: boolean,
+): void {
+  if (appearance.showChordBridges === false || visible.length < 2) return;
+  const horizontal = geometry.orientation === 'horizontal';
+  const byKey = new Map<string, VisibleNote[]>();
+  for (const entry of visible) {
+    if (entry.note.chordSize < 2) continue;
+    if (horizontal ? entry.x + geometry.noteW * 0.6 < geometry.hitX : entry.y - geometry.noteH * 0.6 > geometry.hitY) continue;
+    const key = `${entry.note.tick}|${entry.note.voiceIndex ?? 0}`;
+    const list = byKey.get(key);
+    if (list) list.push(entry);
+    else byKey.set(key, [entry]);
+  }
+  if (byKey.size === 0) return;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const group of byKey.values()) {
+    if (group.length < 2) continue;
+    if (horizontal) {
+      let topEntry = group[0];
+      let bottomEntry = group[0];
+      for (const item of group) {
+        if (item.y < topEntry.y) topEntry = item;
+        if (item.y > bottomEntry.y) bottomEntry = item;
+      }
+      if (bottomEntry.y - topEntry.y < 4) continue;
+      const x = topEntry.x;
+      const proximity = clamp01(1 - (x - geometry.hitX) / Math.max(1, geometry.noteW * 4.5));
+      const topColor = laneNoteColor(topEntry.note, appearance);
+      const bottomColor = laneNoteColor(bottomEntry.note, appearance);
+
+      const bandGrad = ctx.createLinearGradient(x, topEntry.y, x, bottomEntry.y);
+      bandGrad.addColorStop(0, rgba(topColor, light ? 0.34 : 0.42 + proximity * 0.24));
+      bandGrad.addColorStop(0.5, rgba(mix(topColor, bottomColor, 0.5), light ? 0.24 : 0.34 + proximity * 0.24));
+      bandGrad.addColorStop(1, rgba(bottomColor, light ? 0.34 : 0.42 + proximity * 0.24));
+      ctx.strokeStyle = bandGrad;
+      ctx.lineWidth = Math.max(3, geometry.noteW * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(x, topEntry.y);
+      ctx.lineTo(x, bottomEntry.y);
+      ctx.stroke();
+
+      const coreGrad = ctx.createLinearGradient(x, topEntry.y, x, bottomEntry.y);
+      coreGrad.addColorStop(0, rgba(light ? topColor : '#ffffff', light ? 0.55 : 0.58 + proximity * 0.28));
+      coreGrad.addColorStop(0.5, rgba(light ? appearance.accent : '#ffffff', light ? 0.7 : 0.8 + proximity * 0.18));
+      coreGrad.addColorStop(1, rgba(light ? bottomColor : '#ffffff', light ? 0.55 : 0.58 + proximity * 0.28));
+      ctx.strokeStyle = coreGrad;
+      ctx.lineWidth = Math.max(1, geometry.unit * (1.8 + proximity * 0.8));
+      ctx.beginPath();
+      ctx.moveTo(x, topEntry.y);
+      ctx.lineTo(x, bottomEntry.y);
+      ctx.stroke();
+      continue;
+    }
+
+    let leftEntry = group[0];
+    let rightEntry = group[0];
+    for (const item of group) {
+      if (item.x < leftEntry.x) leftEntry = item;
+      if (item.x > rightEntry.x) rightEntry = item;
+    }
+    if (rightEntry.x - leftEntry.x < 4) continue;
+    const y = leftEntry.y;
+    const proximity = clamp01(1 - (geometry.hitY - y) / Math.max(1, geometry.noteH * 4.5));
+    const leftColor = laneNoteColor(leftEntry.note, appearance);
+    const rightColor = laneNoteColor(rightEntry.note, appearance);
+
+    const bandGrad = ctx.createLinearGradient(leftEntry.x, y, rightEntry.x, y);
+    bandGrad.addColorStop(0, rgba(leftColor, light ? 0.34 : 0.42 + proximity * 0.24));
+    bandGrad.addColorStop(0.5, rgba(mix(leftColor, rightColor, 0.5), light ? 0.24 : 0.34 + proximity * 0.24));
+    bandGrad.addColorStop(1, rgba(rightColor, light ? 0.34 : 0.42 + proximity * 0.24));
+    ctx.strokeStyle = bandGrad;
+    ctx.lineWidth = Math.max(3, geometry.noteH * 0.24);
+    ctx.beginPath();
+    ctx.moveTo(leftEntry.x, y);
+    ctx.lineTo(rightEntry.x, y);
+    ctx.stroke();
+
+    const coreGrad = ctx.createLinearGradient(leftEntry.x, y, rightEntry.x, y);
+    coreGrad.addColorStop(0, rgba(light ? leftColor : '#ffffff', light ? 0.55 : 0.58 + proximity * 0.28));
+    coreGrad.addColorStop(0.5, rgba(light ? appearance.accent : '#ffffff', light ? 0.7 : 0.8 + proximity * 0.18));
+    coreGrad.addColorStop(1, rgba(light ? rightColor : '#ffffff', light ? 0.55 : 0.58 + proximity * 0.28));
+    ctx.strokeStyle = coreGrad;
+    ctx.lineWidth = Math.max(1, geometry.unit * (1.8 + proximity * 0.8));
+    ctx.beginPath();
+    ctx.moveTo(leftEntry.x, y);
+    ctx.lineTo(rightEntry.x, y);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawTail(
@@ -956,30 +1657,108 @@ function drawTail(
   note: LaneNote,
   visible: VisibleNote,
   color: string,
+  frame: LaneFrame,
 ): void {
   if (appearance.tailMode === 'off') return;
   const isLong = note.tieCount > 0 || note.endTick - note.tick >= TICKS_PER_QUARTER;
   if (appearance.tailMode === 'long' && !isLong) return;
+  const horizontal = geometry.orientation === 'horizontal';
+  const activeHold = visible.hit && frame.clockMs <= note.endTimeMs + 20;
+  const alpha = clamp01(appearance.tailOpacity) * (activeHold ? 1.15 : (visible.hit ? 0.42 : 1));
+
+  if (horizontal) {
+    const leftEdge = visible.x;
+    const rightEdge = visible.endX;
+    if (rightEdge - leftEdge < geometry.noteW * 0.3) return;
+    const thickness = Math.max(3, visible.note.chordSize > 3 ? geometry.noteH * appearance.tailWidth * 0.34 : geometry.noteH * appearance.tailWidth * 0.52);
+    const y = visible.y - thickness / 2;
+    ctx.save();
+    const gradient = ctx.createLinearGradient(leftEdge - 4, 0, rightEdge, 0);
+    gradient.addColorStop(0, rgba(color, Math.min(0.92, alpha * 0.85)));
+    gradient.addColorStop(0.7, rgba(color, alpha * 0.45));
+    gradient.addColorStop(1, rgba(color, alpha * 0.12));
+    ctx.fillStyle = gradient;
+    roundRectPath(ctx, leftEdge - 4, y, rightEdge - leftEdge + 4, thickness, thickness / 2);
+    ctx.fill();
+
+    const coreH = Math.max(1.2, thickness * (activeHold ? 0.28 : 0.18));
+    const coreGrad = ctx.createLinearGradient(leftEdge, 0, rightEdge, 0);
+    coreGrad.addColorStop(0, rgba('#ffffff', alpha * (activeHold ? 0.9 : 0.65)));
+    coreGrad.addColorStop(0.65, rgba('#ffffff', alpha * (activeHold ? 0.7 : 0.42)));
+    coreGrad.addColorStop(1, rgba('#ffffff', alpha * 0.08));
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(leftEdge, visible.y - coreH / 2, Math.max(0, rightEdge - leftEdge - thickness * 0.25), coreH);
+
+    ctx.strokeStyle = rgba('#ffffff', Math.min(0.55, alpha * 0.34));
+    ctx.lineWidth = Math.max(0.6, geometry.unit * 0.85);
+    roundRectPath(ctx, leftEdge - 4, y, rightEdge - leftEdge + 4, thickness, thickness / 2);
+    ctx.stroke();
+
+    if (rightEdge > geometry.hitX && rightEdge < geometry.width + geometry.noteW) {
+      const capR = Math.max(2.5, thickness * 0.36);
+      ctx.fillStyle = rgba(mix(color, '#ffffff', 0.45), Math.min(0.9, alpha * 0.9));
+      diamondPath(ctx, rightEdge - capR * 0.3, visible.y, capR * 1.4, capR * 2);
+      ctx.fill();
+    }
+
+    if (activeHold && rightEdge > geometry.hitX) {
+      const holdGlow = noteGlow(color);
+      if (holdGlow) {
+        const pulse = 0.85 + Math.sin(frame.clockMs * 0.025) * 0.15;
+        const r = thickness * (2.6 * pulse);
+        ctx.globalAlpha = 0.55 * clamp01(appearance.tailOpacity + 0.3);
+        ctx.drawImage(holdGlow, geometry.hitX - r / 2, visible.y - r / 2, r, r);
+        ctx.globalAlpha = 1;
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
   const top = visible.endY;
-  const bottom = visible.headY;
+  const bottom = visible.y;
   if (bottom - top < geometry.noteH * 0.3) return;
   const width = Math.max(3, visible.note.chordSize > 3 ? geometry.noteW * appearance.tailWidth * 0.34 : geometry.noteW * appearance.tailWidth * 0.52);
   const x = visible.x - width / 2;
-  const alpha = clamp01(appearance.tailOpacity) * (visible.hit ? 0.42 : 1);
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, geometry.width, geometry.hitY + geometry.noteH * 0.25);
-  ctx.clip();
   const gradient = ctx.createLinearGradient(0, top, 0, bottom + 4);
-  gradient.addColorStop(0, rgba(color, alpha * 0.05));
-  gradient.addColorStop(0.35, rgba(color, alpha * 0.4));
-  gradient.addColorStop(1, rgba(color, alpha * 0.82));
+  gradient.addColorStop(0, rgba(color, alpha * 0.12));
+  gradient.addColorStop(0.3, rgba(color, alpha * 0.45));
+  gradient.addColorStop(1, rgba(color, Math.min(0.92, alpha * 0.85)));
   ctx.fillStyle = gradient;
   roundRectPath(ctx, x, top, width, bottom - top + 4, width / 2);
   ctx.fill();
-  ctx.strokeStyle = rgba('#ffffff', alpha * 0.24);
-  ctx.lineWidth = Math.max(0.5, geometry.unit * 0.8);
+
+  const coreW = Math.max(1.2, width * (activeHold ? 0.28 : 0.18));
+  const coreGrad = ctx.createLinearGradient(0, top, 0, bottom);
+  coreGrad.addColorStop(0, rgba('#ffffff', alpha * 0.08));
+  coreGrad.addColorStop(0.35, rgba('#ffffff', alpha * (activeHold ? 0.7 : 0.42)));
+  coreGrad.addColorStop(1, rgba('#ffffff', alpha * (activeHold ? 0.9 : 0.65)));
+  ctx.fillStyle = coreGrad;
+  ctx.fillRect(visible.x - coreW / 2, top + width * 0.35, coreW, Math.max(0, bottom - top - width * 0.2));
+
+  ctx.strokeStyle = rgba('#ffffff', Math.min(0.55, alpha * 0.34));
+  ctx.lineWidth = Math.max(0.6, geometry.unit * 0.85);
+  roundRectPath(ctx, x, top, width, bottom - top + 4, width / 2);
   ctx.stroke();
+
+  if (top > -geometry.noteH && top < geometry.hitY) {
+    const capR = Math.max(2.5, width * 0.36);
+    ctx.fillStyle = rgba(mix(color, '#ffffff', 0.45), Math.min(0.9, alpha * 0.9));
+    diamondPath(ctx, visible.x, top + capR * 0.3, capR * 2, capR * 1.4);
+    ctx.fill();
+  }
+
+  if (activeHold && top < geometry.hitY) {
+    const holdGlow = noteGlow(color);
+    if (holdGlow) {
+      const pulse = 0.85 + Math.sin(frame.clockMs * 0.025) * 0.15;
+      const r = width * (2.6 * pulse);
+      ctx.globalAlpha = 0.55 * clamp01(appearance.tailOpacity + 0.3);
+      ctx.drawImage(holdGlow, visible.x - r / 2, geometry.hitY - r / 2, r, r);
+      ctx.globalAlpha = 1;
+    }
+  }
   ctx.restore();
 }
 
@@ -1018,14 +1797,21 @@ function drawNoteHead(
     textWidth = ctx.measureText(note.text).width;
     w = textOnly
       ? Math.max(baseW * 0.6, textWidth + h * 0.55)
-      : clamp(textWidth + padX, baseW * (shape === 'diamond' ? 1.1 : 1), geometry.gap * 0.98);
-    if (textOnly || textWidth + padX <= geometry.gap * 0.98) break;
+      : shape === 'circle'
+        ? h
+        : clamp(textWidth + padX, baseW * (shape === 'diamond' ? 1.1 : 1), geometry.gap * 0.98);
+    const fits = textOnly
+      || (shape === 'circle' ? textWidth <= h * 0.72 : textWidth + padX <= geometry.gap * 0.98);
+    if (fits) break;
     fontSize *= 0.86;
   }
+  const horizontal = geometry.orientation === 'horizontal';
   ctx.font = `900 ${fontSize.toFixed(1)}px ${fontStack(appearance.noteFont, 'sans-serif')}`;
   const x = visible.x - w / 2;
-  const y = visible.headY - h / 2;
-  const proximity = clamp01(1 - (geometry.hitY - visible.headY) / Math.max(1, h * 4.5));
+  const y = visible.y - h / 2;
+  const proximity = horizontal
+    ? clamp01(1 - (visible.x - geometry.hitX) / Math.max(1, w * 4.5))
+    : clamp01(1 - (geometry.hitY - visible.y) / Math.max(1, h * 4.5));
   const radius = shape === 'circle'
     ? Math.min(w, h) / 2
     : shape === 'square'
@@ -1041,7 +1827,7 @@ function drawNoteHead(
     ctx.fillStyle = textColor;
     ctx.shadowColor = rgba('#000000', isLight ? 0.22 : 0.5);
     ctx.shadowBlur = geometry.unit * 3;
-    ctx.fillText(note.text, visible.x, visible.headY + h * 0.02);
+    ctx.fillText(note.text, visible.x, visible.y + h * 0.02);
     ctx.shadowBlur = 0;
     ctx.restore();
     return;
@@ -1053,60 +1839,120 @@ function drawNoteHead(
     if (glow && appearance.noteGlow > 0.02) {
       const radiusPx = Math.max(w, h) * (1.1 + appearance.noteGlow * 1.6 + proximity * 0.5);
       ctx.globalAlpha = 0.34 + appearance.noteGlow * 0.4 + proximity * 0.25;
-      ctx.drawImage(glow, visible.x - radiusPx / 2, visible.headY - radiusPx / 2, radiusPx, radiusPx);
+      ctx.drawImage(glow, visible.x - radiusPx / 2, visible.y - radiusPx / 2, radiusPx, radiusPx);
       ctx.globalAlpha = 1;
     }
     ctx.shadowColor = rgba(color, 0.9);
     ctx.shadowBlur = geometry.unit * (6 + appearance.noteGlow * 18 + proximity * 12);
     ctx.fillStyle = color;
-    ctx.fillText(note.text, visible.x, visible.headY + geometry.unit * 0.5);
+    ctx.fillText(note.text, visible.x, visible.y + geometry.unit * 0.5);
     ctx.shadowBlur = 0;
   } else {
-    const glow = noteGlow(color);
+    const isDead = note.tags.includes('dead');
+    const isPalmMute = note.tags.includes('palmMute');
+    const isAccent = note.tags.includes('accent');
+    const fillColor = isDead ? mix(color, isLight ? '#5a5246' : '#263242', 0.45) : color;
+
+    const glow = noteGlow(fillColor);
     if (glow && appearance.noteGlow > 0.02) {
-      const radiusPx = Math.max(w, h) * (1.2 + appearance.noteGlow * 1.5 + proximity * 0.7);
-      ctx.globalAlpha = 0.22 + appearance.noteGlow * 0.34 + proximity * 0.28;
-      ctx.drawImage(glow, visible.x - radiusPx / 2, visible.headY - radiusPx / 2, radiusPx, radiusPx);
+      const radiusPx = Math.max(w, h) * (1.2 + appearance.noteGlow * 1.48 + proximity * 0.68);
+      // Slight wake offset trailing behind motion direction (upward in vertical, rightward in horizontal).
+      const wakeX = horizontal ? w * (0.12 + proximity * 0.06) : 0;
+      const wakeY = horizontal ? 0 : -h * (0.12 + proximity * 0.06);
+      ctx.globalAlpha = (isDead ? 0.14 : 0.22) + appearance.noteGlow * 0.34 + proximity * 0.28;
+      ctx.drawImage(glow, visible.x - radiusPx / 2 + wakeX, visible.y - radiusPx / 2 + wakeY, radiusPx, radiusPx);
       ctx.globalAlpha = 1;
     }
+
+    const defineShapePath = () => {
+      if (shape === 'circle') {
+        ctx.beginPath();
+        ctx.arc(visible.x, visible.y, Math.min(w, h) / 2, 0, Math.PI * 2);
+      } else if (shape === 'diamond') {
+        diamondPath(ctx, visible.x, visible.y, w, h);
+      } else {
+        roundRectPath(ctx, x, y, w, h, radius);
+      }
+    };
+
+    // Subtle dark outer separation rim keeps fast passages razor crisp.
+    defineShapePath();
+    ctx.strokeStyle = isLight ? 'rgba(36, 27, 16, 0.22)' : 'rgba(2, 5, 11, 0.58)';
+    ctx.lineWidth = Math.max(1.4, geometry.unit * 2.8);
+    ctx.stroke();
+
+    // Jewel-toned 3-stop body gradient.
     const gradient = ctx.createLinearGradient(0, y, 0, y + h);
-    gradient.addColorStop(0, mix(color, '#ffffff', 0.36));
-    gradient.addColorStop(0.55, color);
-    gradient.addColorStop(1, mix(color, '#000000', isLight ? 0.05 : 0.24));
+    gradient.addColorStop(0, mix(fillColor, '#ffffff', isDead ? 0.14 : 0.36));
+    gradient.addColorStop(0.48, fillColor);
+    gradient.addColorStop(1, mix(fillColor, '#000000', isLight ? 0.1 : 0.26));
     ctx.fillStyle = gradient;
-    if (shape === 'circle') {
-      ctx.beginPath();
-      ctx.arc(visible.x, visible.headY, Math.min(w, h) / 2, 0, Math.PI * 2);
-    } else if (shape === 'diamond') {
-      diamondPath(ctx, visible.x, visible.headY, w, h);
-    } else {
-      roundRectPath(ctx, x, y, w, h, radius);
-    }
+    defineShapePath();
     ctx.fill();
+
+    // Sculpted glass specular highlight + leading-edge bounce light clipped inside the gem.
+    ctx.save();
+    defineShapePath();
+    ctx.clip();
+    const sheen = ctx.createLinearGradient(0, y, 0, y + h * 0.54);
+    sheen.addColorStop(0, `rgba(255,255,255,${(isDead ? 0.14 : 0.36 + proximity * 0.14).toFixed(3)})`);
+    sheen.addColorStop(0.7, 'rgba(255,255,255,0.06)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.beginPath();
+    ctx.ellipse(visible.x, y + h * 0.08, w * 0.62, h * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (proximity > 0.06) {
+      if (horizontal) {
+        const bounce = ctx.createLinearGradient(x, 0, x + w * 0.35, 0);
+        bounce.addColorStop(0, `rgba(255,255,255,${(proximity * 0.36).toFixed(3)})`);
+        bounce.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = bounce;
+        ctx.fillRect(x, y, w * 0.35, h);
+      } else {
+        const bounce = ctx.createLinearGradient(0, y + h * 0.65, 0, y + h);
+        bounce.addColorStop(0, 'rgba(255,255,255,0)');
+        bounce.addColorStop(1, `rgba(255,255,255,${(proximity * 0.36).toFixed(3)})`);
+        ctx.fillStyle = bounce;
+        ctx.fillRect(x, y + h * 0.65, w, h * 0.35);
+      }
+    }
+
+    // Subtle brushed side notches identify palm-muted chugs without text clutter.
+    if (isPalmMute && shape !== 'diamond') {
+      const notchW = Math.max(2, w * 0.09);
+      const notchH = h * 0.42;
+      ctx.fillStyle = isLight ? 'rgba(36,27,16,0.28)' : 'rgba(4,8,16,0.42)';
+      ctx.fillRect(x, visible.y - notchH / 2, notchW, notchH);
+      ctx.fillRect(x + w - notchW, visible.y - notchH / 2, notchW, notchH);
+    }
+    ctx.restore();
+
     if (appearance.noteBorder > 0.01) {
-      ctx.strokeStyle = `rgba(255,255,255,${(0.22 + appearance.noteBorder * 0.48).toFixed(3)})`;
-      ctx.lineWidth = Math.max(0.7, geometry.unit * 1.35);
+      defineShapePath();
+      ctx.strokeStyle = `rgba(255,255,255,${(0.26 + appearance.noteBorder * 0.48 + (isAccent ? 0.2 : 0)).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.8, geometry.unit * (isAccent ? 1.8 : 1.35));
       ctx.stroke();
     }
     if (shape === 'diamond') {
-      // A smaller inner diamond reads as a gem and makes harmonics obvious.
-      diamondPath(ctx, visible.x, visible.headY, w * 0.62, h * 0.62);
-      ctx.strokeStyle = `rgba(255,255,255,${(0.26 + proximity * 0.2).toFixed(3)})`;
-      ctx.lineWidth = Math.max(0.6, geometry.unit * 1.1);
+      diamondPath(ctx, visible.x, visible.y, w * 0.64, h * 0.64);
+      ctx.strokeStyle = `rgba(255,255,255,${(0.32 + proximity * 0.24).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.7, geometry.unit * 1.15);
       ctx.stroke();
-    } else {
-      // Top highlight line.
-      ctx.strokeStyle = `rgba(255,255,255,${(0.24 + proximity * 0.2).toFixed(3)})`;
-      ctx.lineWidth = Math.max(0.6, geometry.unit * 1.1);
-      ctx.beginPath();
-      ctx.moveTo(x + radius * 0.9, y + h * 0.24);
-      ctx.lineTo(x + w - radius * 0.9, y + h * 0.24);
-      ctx.stroke();
+      if (harmonic) {
+        const glint = Math.max(2, geometry.unit * 3.2);
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        diamondPath(ctx, visible.x, visible.y - h * 0.48, glint * 1.4, glint * 2.2);
+        ctx.fill();
+        diamondPath(ctx, visible.x, visible.y + h * 0.48, glint * 1.4, glint * 2.2);
+        ctx.fill();
+      }
     }
-    ctx.fillStyle = textColor;
-    ctx.shadowColor = rgba('#000000', isLight ? 0.2 : 0.45);
-    ctx.shadowBlur = geometry.unit * 3;
-    ctx.fillText(note.text, visible.x, visible.headY + h * 0.02);
+    ctx.fillStyle = isDead ? (isLight ? '#241b10' : 'rgba(235, 244, 255, 0.88)') : textColor;
+    ctx.shadowColor = rgba('#000000', isLight ? 0.16 : 0.42);
+    ctx.shadowBlur = geometry.unit * 2.6;
+    ctx.fillText(note.text, visible.x, visible.y + h * 0.02);
     ctx.shadowBlur = 0;
   }
 
@@ -1117,11 +1963,16 @@ function drawNoteHead(
       ctx.font = `800 ${size.toFixed(1)}px ${fontStack(appearance.noteFont, 'sans-serif')}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const bx = visible.x + w / 2 - size * 0.28;
+      const badgeW = Math.max(size * 1.6, ctx.measureText(badge.label).width + size * 0.8);
+      const badgeH = size * 1.4;
+      const bx = visible.x + w / 2 - size * 0.15;
       const by = y - size * 0.82;
-      ctx.fillStyle = rgba('#04070d', 0.66);
-      roundRectPath(ctx, bx - size * 1.05, by - size * 0.7, size * (badge.label.length > 1 ? 2.2 : 1.5), size * 1.4, size * 0.45);
+      ctx.fillStyle = rgba('#04070d', 0.72);
+      roundRectPath(ctx, bx - badgeW / 2, by - badgeH / 2, badgeW, badgeH, size * 0.45);
       ctx.fill();
+      ctx.strokeStyle = rgba(badge.color, 0.45);
+      ctx.lineWidth = Math.max(0.6, geometry.unit * 0.8);
+      ctx.stroke();
       ctx.fillStyle = badge.color;
       ctx.fillText(badge.label, bx, by);
     }
@@ -1133,9 +1984,9 @@ function drawNoteHead(
     ctx.lineWidth = Math.max(0.8, geometry.unit * 1.2);
     if (shape === 'circle') {
       ctx.beginPath();
-      ctx.arc(visible.x, visible.headY, Math.min(w, h) / 2 + geometry.unit * (3 + proximity * 4), 0, Math.PI * 2);
+      ctx.arc(visible.x, visible.y, Math.min(w, h) / 2 + geometry.unit * (3 + proximity * 4), 0, Math.PI * 2);
     } else if (shape === 'diamond') {
-      diamondPath(ctx, visible.x, visible.headY, w + geometry.unit * 2 * (3 + proximity * 4), h + geometry.unit * 2 * (3 + proximity * 4));
+      diamondPath(ctx, visible.x, visible.y, w + geometry.unit * 2 * (3 + proximity * 4), h + geometry.unit * 2 * (3 + proximity * 4));
     } else {
       roundRectPath(ctx, x - geometry.unit * (3 + proximity * 4), y - geometry.unit * (3 + proximity * 4), w + geometry.unit * 2 * (3 + proximity * 4), h + geometry.unit * 2 * (3 + proximity * 4), radius + geometry.unit * 3);
     }
@@ -1149,53 +2000,198 @@ function drawHitLine(
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
   energy: number,
+  effects: HitEffects,
+  effectClockMs: number,
+  approaches: Array<StringApproach | null>,
 ): void {
   if (!appearance.showHitLine) return;
-  const { hitY, left, right, gap, unit } = geometry;
+  const { hitX, hitY, left, right, top, bottom, gap, unit, stringXs, stringYs, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
   const ext = gap * (0.3 + 1.2 * clamp01(appearance.hitLineExtension));
-  const x0 = left - ext;
-  const x1 = right + ext;
-  const y = hitY;
   const color = appearance.hitLineColor || appearance.accent;
   const glow = clamp01(appearance.hitLineGlow);
   const pulse = clamp01(energy);
+  const light = isLightBackground(appearance);
+
   ctx.save();
   ctx.lineCap = 'round';
-  // Wide halo.
+  ctx.lineJoin = 'round';
+
+  if (horizontal) {
+    const y0 = top - ext;
+    const y1 = bottom + ext;
+    const x = hitX;
+
+    // Soft vertically-feathered reflection spilling leftward behind the vertical judgement bar.
+    if (appearance.backgroundMode !== 'black' && glow > 0.05) {
+      const spillW = gap * 0.85;
+      const spillHalfH = Math.max(1, (y1 - y0) * 0.5);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x - spillW, y0, spillW, y1 - y0);
+      ctx.clip();
+      ctx.translate(x, (y0 + y1) / 2);
+      ctx.scale(spillW, spillHalfH);
+      const floor = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      floor.addColorStop(0, rgba(color, (0.2 + pulse * 0.2) * glow));
+      floor.addColorStop(0.55, rgba(color, (0.07 + pulse * 0.08) * glow));
+      floor.addColorStop(1, rgba(color, 0));
+      ctx.fillStyle = floor;
+      ctx.fillRect(-1, -1, 1, 2);
+      ctx.restore();
+    }
+
+    const halo = ctx.createLinearGradient(0, y0, 0, y1);
+    halo.addColorStop(0, rgba(color, 0));
+    halo.addColorStop(0.12, rgba(color, 0.16 + pulse * 0.18));
+    halo.addColorStop(0.5, rgba(color, 0.42 + pulse * 0.32));
+    halo.addColorStop(0.88, rgba(color, 0.16 + pulse * 0.18));
+    halo.addColorStop(1, rgba(color, 0));
+    ctx.strokeStyle = halo;
+    ctx.lineWidth = Math.max(2, appearance.hitLineWidth * unit * (5.2 + glow * 5.2 + pulse * 4.2));
+    ctx.beginPath();
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x, y1);
+    ctx.stroke();
+
+    const core = ctx.createLinearGradient(0, y0, 0, y1);
+    core.addColorStop(0, rgba(color, 0));
+    core.addColorStop(0.08, rgba(color, 0.78));
+    core.addColorStop(0.5, rgba(light ? color : '#ffffff', 0.94));
+    core.addColorStop(0.92, rgba(color, 0.78));
+    core.addColorStop(1, rgba(color, 0));
+    ctx.strokeStyle = core;
+    ctx.lineWidth = Math.max(1.2, appearance.hitLineWidth * unit * (0.95 + pulse * 0.28));
+    ctx.beginPath();
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x, y1);
+    ctx.stroke();
+
+    for (let i = 0; i < stringYs.length; i += 1) {
+      const sy = stringYs[i];
+      const flash = effects.pointFlash(effectClockMs, x, sy, Math.max(4, gap * 0.45));
+      const approach = approaches[i];
+      const localEnergy = flash ? flash.energy : 0;
+      const approachP = approach ? approach.proximity : 0;
+      const nodeColor = flash ? flash.color : (approachP > 0.15 ? approach!.color : color);
+
+      const frameR = Math.max(4.5, unit * (7.2 - approachP * 1.4 + localEnergy * 5.2));
+      ctx.strokeStyle = rgba(nodeColor, 0.4 + approachP * 0.42 + localEnergy * 0.55);
+      ctx.lineWidth = Math.max(1, unit * (1.35 + localEnergy * 1.1));
+      diamondPath(ctx, x, sy, frameR * 2, frameR * 2);
+      ctx.stroke();
+
+      const coreR = Math.max(2, unit * (2.6 + approachP * 1.1 + localEnergy * 2.6));
+      ctx.fillStyle = localEnergy > 0.05
+        ? '#ffffff'
+        : rgba(mix(nodeColor, '#ffffff', light ? 0.1 : 0.45), 0.72 + approachP * 0.28);
+      diamondPath(ctx, x, sy, coreR * 2, coreR * 2);
+      ctx.fill();
+    }
+
+    const capW = gap * 0.2;
+    const capH = Math.max(4, unit * 7);
+    ctx.strokeStyle = rgba(color, 0.88);
+    ctx.lineWidth = Math.max(1.2, appearance.hitLineWidth * unit * 0.78);
+    ctx.beginPath();
+    ctx.moveTo(x - capW, y0 + capH);
+    ctx.lineTo(x, y0);
+    ctx.lineTo(x + capW, y0 + capH);
+    ctx.moveTo(x - capW, y1 - capH);
+    ctx.lineTo(x, y1);
+    ctx.lineTo(x + capW, y1 - capH);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  const x0 = left - ext;
+  const x1 = right + ext;
+  const y = hitY;
+
+  // Soft horizontally-feathered floor light reflection directly under the judgement bar.
+  if (appearance.backgroundMode !== 'black' && glow > 0.05) {
+    const spillH = gap * 0.72;
+    const spillHalfW = Math.max(1, (x1 - x0) * 0.5);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x0, y, x1 - x0, spillH);
+    ctx.clip();
+    ctx.translate((x0 + x1) / 2, y);
+    ctx.scale(spillHalfW, spillH);
+    const floor = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    floor.addColorStop(0, rgba(color, (0.2 + pulse * 0.2) * glow));
+    floor.addColorStop(0.55, rgba(color, (0.07 + pulse * 0.08) * glow));
+    floor.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = floor;
+    ctx.fillRect(-1, 0, 2, 1);
+    ctx.restore();
+  }
+
+  // Wide chromatic halo.
   const halo = ctx.createLinearGradient(x0, 0, x1, 0);
   halo.addColorStop(0, rgba(color, 0));
   halo.addColorStop(0.12, rgba(color, 0.16 + pulse * 0.18));
-  halo.addColorStop(0.5, rgba(color, 0.4 + pulse * 0.3));
+  halo.addColorStop(0.5, rgba(color, 0.42 + pulse * 0.32));
   halo.addColorStop(0.88, rgba(color, 0.16 + pulse * 0.18));
   halo.addColorStop(1, rgba(color, 0));
   ctx.strokeStyle = halo;
-  ctx.lineWidth = Math.max(2, appearance.hitLineWidth * unit * (5 + glow * 5 + pulse * 4));
+  ctx.lineWidth = Math.max(2, appearance.hitLineWidth * unit * (5.2 + glow * 5.2 + pulse * 4.2));
   ctx.beginPath();
   ctx.moveTo(x0, y);
   ctx.lineTo(x1, y);
   ctx.stroke();
-  // Core.
+
+  // Razor-sharp luminous core.
   const core = ctx.createLinearGradient(x0, 0, x1, 0);
   core.addColorStop(0, rgba(color, 0));
-  core.addColorStop(0.1, rgba(color, 0.7));
-  core.addColorStop(0.5, rgba('#ffffff', 0.85));
-  core.addColorStop(0.9, rgba(color, 0.7));
+  core.addColorStop(0.08, rgba(color, 0.78));
+  core.addColorStop(0.5, rgba(light ? color : '#ffffff', 0.94));
+  core.addColorStop(0.92, rgba(color, 0.78));
   core.addColorStop(1, rgba(color, 0));
   ctx.strokeStyle = core;
-  ctx.lineWidth = Math.max(1, appearance.hitLineWidth * unit * (1 + pulse * 0.3));
+  ctx.lineWidth = Math.max(1.2, appearance.hitLineWidth * unit * (0.95 + pulse * 0.28));
   ctx.beginPath();
   ctx.moveTo(x0, y);
   ctx.lineTo(x1, y);
   ctx.stroke();
-  // End caps.
-  ctx.strokeStyle = rgba(color, 0.85);
-  ctx.lineWidth = Math.max(1, appearance.hitLineWidth * unit * 0.9);
-  for (const x of [x0, x1]) {
-    ctx.beginPath();
-    ctx.moveTo(x, y - gap * 0.16);
-    ctx.lineTo(x, y + gap * 0.16);
+
+  // Precision geometric receptor targets at every string crossing.
+  for (let i = 0; i < stringXs.length; i += 1) {
+    const sx = stringXs[i];
+    const flash = effects.pointFlash(effectClockMs, sx, y, Math.max(4, gap * 0.45));
+    const approach = approaches[i];
+    const localEnergy = flash ? flash.energy : 0;
+    const approachP = approach ? approach.proximity : 0;
+    const nodeColor = flash ? flash.color : (approachP > 0.15 ? approach!.color : color);
+
+    const frameR = Math.max(4.5, unit * (7.2 - approachP * 1.4 + localEnergy * 5.2));
+    ctx.strokeStyle = rgba(nodeColor, 0.4 + approachP * 0.42 + localEnergy * 0.55);
+    ctx.lineWidth = Math.max(1, unit * (1.35 + localEnergy * 1.1));
+    diamondPath(ctx, sx, y, frameR * 2, frameR * 2);
     ctx.stroke();
+
+    const coreR = Math.max(2, unit * (2.6 + approachP * 1.1 + localEnergy * 2.6));
+    ctx.fillStyle = localEnergy > 0.05
+      ? '#ffffff'
+      : rgba(mix(nodeColor, '#ffffff', light ? 0.1 : 0.45), 0.72 + approachP * 0.28);
+    diamondPath(ctx, sx, y, coreR * 2, coreR * 2);
+    ctx.fill();
   }
+
+  // Architectural angled chevron end caps.
+  const capH = gap * 0.2;
+  const capW = Math.max(4, unit * 7);
+  ctx.strokeStyle = rgba(color, 0.88);
+  ctx.lineWidth = Math.max(1.2, appearance.hitLineWidth * unit * 0.78);
+  ctx.beginPath();
+  ctx.moveTo(x0 + capW, y - capH);
+  ctx.lineTo(x0, y);
+  ctx.lineTo(x0 + capW, y + capH);
+  ctx.moveTo(x1 - capW, y - capH);
+  ctx.lineTo(x1, y);
+  ctx.lineTo(x1 - capW, y + capH);
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -1207,24 +2203,41 @@ function drawStringLegend(
   isLight: boolean,
 ): void {
   if (!appearance.showStringLabels && !appearance.showStringNumbers) return;
-  const { stringXs, hitY, gap, unit, width } = geometry;
+  const { stringXs, stringYs, hitX, hitY, gap, unit, width, height, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
   const labels = track.info.tuning;
-  // Pure-black frames fade the outer band to 0 and the legend is drawn after
-  // that fade, so it has to stay out of the band instead of sitting 16px above
-  // the bottom edge.
   const edgeGuard = appearance.backgroundMode === 'black'
-    ? Math.max(32, Math.min(width, geometry.height) * 0.055) + unit * 6
+    ? Math.max(32, Math.min(width, height) * 0.055) + unit * 6
     : 0;
-  const y = Math.min(geometry.height - unit * 16 - edgeGuard, hitY + gap * 0.72);
   ctx.save();
-  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `700 ${(unit * 10.5).toFixed(1)}px ${fontStack(appearance.noteFont, 'sans-serif')}`;
+
+  if (horizontal) {
+    const x = Math.max(unit * 26 + edgeGuard, hitX - gap * 0.72);
+    ctx.textAlign = 'right';
+    for (let i = 0; i < stringYs.length; i += 1) {
+      const parts: string[] = [];
+      if (appearance.showStringNumbers) parts.push(String(i + 1));
+      if (appearance.showStringLabels) {
+        const value = labels[labels.length - 1 - i];
+        if (Number.isFinite(value)) parts.push(tuningName(value));
+      }
+      const text = parts.filter(Boolean).join(' ');
+      if (!text) continue;
+      ctx.fillStyle = rgba(appearance.stringColor, isLight ? 0.65 : 0.6);
+      ctx.fillText(text, x, stringYs[i]);
+    }
+    ctx.restore();
+    return;
+  }
+
+  const y = Math.min(height - unit * 16 - edgeGuard, hitY + gap * 0.72);
+  ctx.textAlign = 'center';
   for (let i = 0; i < stringXs.length; i += 1) {
     const parts: string[] = [];
     if (appearance.showStringNumbers) parts.push(String(i + 1));
     if (appearance.showStringLabels) {
-      // tuning[] is ordered high -> low, while columns are low -> high.
       const value = labels[labels.length - 1 - i];
       if (Number.isFinite(value)) parts.push(tuningName(value));
     }
@@ -1266,33 +2279,174 @@ function drawLaneHud(
   appearance: AppearanceSettings,
   frame: LaneFrame,
   light: boolean,
+  energy: number,
 ): void {
   const { width, unit } = geometry;
   const hudPad = hudPadding(geometry, appearance);
   const text = light ? '#241b10' : '#f4f8ff';
+  const portrait = appearsPortrait(geometry);
   if (appearance.combo && frame.combo > 0) {
     const comboScale = clamp(Number(appearance.comboScale) || 1, 0.4, 3);
+    const pop = 1 + Math.min(0.14, energy * 0.12);
+    const comboYOffset = portrait && (appearance.showTitle || appearance.showArtist)
+      ? geometry.titleSize * 2.15
+      : 0;
+    const anchorX = width - hudPad;
+    const anchorY = hudPad + comboYOffset + unit * 60 * comboScale;
+    const numSize = unit * 56 * comboScale;
+    ctx.save();
+    ctx.translate(anchorX, anchorY);
+    ctx.scale(pop, pop);
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
-    ctx.font = `900 ${(unit * 54 * comboScale).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
-    ctx.fillStyle = text;
-    ctx.fillText(String(frame.combo), width - hudPad, hudPad + unit * 62 * comboScale);
+    ctx.font = `900 ${numSize.toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
+    const numGrad = ctx.createLinearGradient(0, -numSize * 0.85, 0, unit * 4);
+    if (light) {
+      numGrad.addColorStop(0, '#241b10');
+      numGrad.addColorStop(1, appearance.accent);
+    } else {
+      numGrad.addColorStop(0, '#ffffff');
+      numGrad.addColorStop(0.65, '#edf6ff');
+      numGrad.addColorStop(1, mix(appearance.accent, '#ffffff', 0.35));
+    }
+    ctx.fillStyle = numGrad;
+    if (!light) {
+      ctx.shadowColor = rgba(appearance.accent, 0.42 + Math.min(0.35, energy * 0.3));
+      ctx.shadowBlur = unit * (10 + energy * 8);
+    }
+    const comboText = String(frame.combo);
+    ctx.fillText(comboText, 0, 0);
+    ctx.shadowBlur = 0;
+
+    // Accent divider rule + tracked COMBO tag.
+    const ruleW = Math.max(unit * 44 * comboScale, ctx.measureText(comboText).width * 0.82);
+    const rule = ctx.createLinearGradient(-ruleW, 0, 0, 0);
+    rule.addColorStop(0, rgba(appearance.accent, 0));
+    rule.addColorStop(0.55, rgba(appearance.accent, 0.78));
+    rule.addColorStop(1, rgba(appearance.accent2, 0.92));
+    ctx.fillStyle = rule;
+    ctx.fillRect(-ruleW, unit * 5 * comboScale, ruleW, Math.max(1.2, unit * 2));
+
     ctx.font = `800 ${(unit * 10 * comboScale).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
-    ctx.fillStyle = rgba(appearance.accent, 0.9);
-    ctx.fillText('COMBO', width - hudPad, hudPad + unit * 78 * comboScale);
+    ctx.fillStyle = rgba(appearance.accent, 0.94);
+    ctx.fillText('C O M B O', 0, unit * 20 * comboScale);
+    ctx.restore();
   }
   if (frame.clockMs < 0) {
     const readyScale = clamp(Number(appearance.readyScale) || 1, 0.4, 3);
     const seconds = Math.max(1, Math.ceil(-frame.clockMs / 1000));
+    const remainFrac = (((-frame.clockMs) % 1000) || 1000) / 1000;
+    const elapsedFrac = 1 - remainFrac;
+    const beatPop = 1 + Math.max(0, 1 - elapsedFrac * 3.8) * 0.16;
+    const r = unit * 44 * readyScale;
+    const horizontal = geometry.orientation === 'horizontal';
+    const cy = horizontal ? geometry.cy : geometry.hitY - unit * 102 * readyScale;
+    const cx = horizontal ? geometry.hitX + (width - geometry.hitX) * 0.34 : geometry.cx;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    // Outer subtle geometric diamond frame.
+    ctx.strokeStyle = rgba(appearance.accent, 0.22);
+    ctx.lineWidth = Math.max(1, unit * 1.4);
+    diamondPath(ctx, 0, 0, r * 2.45, r * 2.45);
+    ctx.stroke();
+
+    // Base ring + sweeping beat countdown arc.
+    ctx.strokeStyle = rgba(appearance.stringColor, 0.22);
+    ctx.lineWidth = Math.max(1.5, unit * 2.4 * readyScale * 0.7);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = appearance.accent;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(2, unit * 3.2 * readyScale * 0.75);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * remainFrac);
+    ctx.stroke();
+
+    // READY label above reticle.
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `800 ${(unit * 16 * readyScale).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
-    ctx.fillStyle = rgba(appearance.accent, 0.8);
-    ctx.fillText('READY', width / 2, geometry.hitY - unit * 118 * readyScale);
-    ctx.font = `900 ${(unit * 46 * readyScale).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
-    ctx.fillStyle = rgba(text, 0.82);
-    ctx.fillText(String(seconds), width / 2, geometry.hitY - unit * 70 * readyScale);
+    ctx.font = `800 ${(unit * 12.5 * readyScale).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
+    ctx.fillStyle = rgba(appearance.accent, 0.92);
+    ctx.fillText('R E A D Y', 0, -r - unit * 16 * readyScale);
+
+    // Pulsing countdown digit centered in reticle.
+    ctx.scale(beatPop, beatPop);
+    ctx.font = `900 ${(unit * 42 * readyScale).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
+    ctx.fillStyle = rgba(text, 0.94);
+    if (!light) {
+      ctx.shadowColor = rgba(appearance.accent, 0.5);
+      ctx.shadowBlur = unit * 14;
+    }
+    ctx.fillText(String(seconds), 0, unit * 2 * readyScale);
+    ctx.shadowBlur = 0;
+    ctx.restore();
   }
+}
+
+function drawMetaPills(
+  ctx: CanvasRenderingContext2D,
+  items: string[],
+  startX: number,
+  topY: number,
+  maxWidth: number,
+  centered: boolean,
+  unit: number,
+  fontSize: number,
+  fontFamily: string,
+  appearance: AppearanceSettings,
+  light: boolean,
+): void {
+  if (items.length === 0) return;
+  ctx.save();
+  ctx.font = `700 ${fontSize.toFixed(1)}px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const padX = unit * 9;
+  const pillH = fontSize * 1.65;
+  const gap = unit * 6;
+  const measured = items.map((label) => ({
+    label,
+    w: ctx.measureText(label).width + padX * 2,
+  }));
+
+  // Keep only pills that fit cleanly within maxWidth.
+  const visiblePills: Array<{ label: string; w: number }> = [];
+  let totalW = 0;
+  for (const pill of measured) {
+    const nextW = totalW + (visiblePills.length > 0 ? gap : 0) + pill.w;
+    if (nextW > maxWidth && visiblePills.length > 0) break;
+    visiblePills.push(pill);
+    totalW = nextW;
+  }
+
+  let cursorX = centered ? startX - totalW / 2 : startX;
+  const cy = topY + pillH / 2;
+  for (let i = 0; i < visiblePills.length; i += 1) {
+    const pill = visiblePills[i];
+    const isAccent = i === 0;
+    const fill = isAccent
+      ? rgba(appearance.accent, light ? 0.14 : 0.13)
+      : (light ? 'rgba(36, 27, 16, 0.065)' : 'rgba(226, 238, 252, 0.06)');
+    const stroke = isAccent
+      ? rgba(appearance.accent, light ? 0.36 : 0.38)
+      : (light ? 'rgba(36, 27, 16, 0.16)' : 'rgba(226, 238, 252, 0.14)');
+    roundRectPath(ctx, cursorX, topY, pill.w, pillH, pillH * 0.36);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(0.7, unit * 0.9);
+    ctx.stroke();
+
+    ctx.fillStyle = isAccent
+      ? (light ? appearance.accent : mix(appearance.accent, '#ffffff', 0.35))
+      : (light ? 'rgba(36, 27, 16, 0.72)' : 'rgba(226, 238, 252, 0.74)');
+    ctx.fillText(truncate(ctx, pill.label, Math.max(36, pill.w - padX)), cursorX + pill.w / 2, cy + unit * 0.5);
+    cursorX += pill.w + gap;
+  }
+  ctx.restore();
 }
 
 function drawHud(
@@ -1308,24 +2462,26 @@ function drawHud(
   const hudPad = hudPadding(geometry, appearance);
   const light = isLightBackground(appearance);
   const text = light ? '#241b10' : '#f4f8ff';
-  const soft = light ? 'rgba(36,27,16,0.62)' : 'rgba(226,238,252,0.6)';
-  const portrait = height >= width * 0.96;
-  // In landscape the lane sits in the middle of the frame. Keep the header text
-  // out of the falling-note columns instead of letting a long song title run
-  // over the play area.
-  const laneLeftEdge = geometry.left - geometry.gap * 1.1;
+  const soft = light ? 'rgba(36,27,16,0.64)' : 'rgba(226,238,252,0.64)';
+  const horizontal = geometry.orientation === 'horizontal';
+  const portrait = !horizontal && height >= width * 0.96;
+  const titleFontFamily = fontStack(appearance.titleFont, 'sans-serif');
+  const spineGap = portrait ? 0 : unit * 14;
+  // In landscape vertical-lane mode, keep header text left of the falling columns;
+  // in horizontal-lane mode, the lane sits across the middle vertically so top-left has generous width.
+  const laneLeftEdge = geometry.left - geometry.gap * 1.12;
   const textLimit = portrait
     ? width - hudPad * 2
-    : Math.max(120, Math.min(width - hudPad * 2, laneLeftEdge - hudPad * 1.4));
+    : horizontal
+      ? Math.max(160, width * 0.56 - hudPad - spineGap)
+      : Math.max(120, Math.min(width - hudPad * 2 - spineGap, laneLeftEdge - hudPad * 1.4 - spineGap));
+
   if (appearance.backgroundMode !== 'black'
     && portrait && (appearance.showTitle || appearance.showArtist || appearance.showMeta)) {
-    // A portrait lane spans almost the full frame, so the header sits on top of
-    // the falling notes. A short top scrim keeps it readable without hiding the
-    // play area.
-    const hudBottom = hudPad + geometry.titleSize * 2.55 + geometry.metaSize * 2;
+    const hudBottom = hudPad + geometry.titleSize * 2.6 + geometry.metaSize * 2.5;
     const scrim = ctx.createLinearGradient(0, 0, 0, hudBottom);
     scrim.addColorStop(0, rgba(appearance.backgroundTop, 0.96));
-    scrim.addColorStop(0.58, rgba(appearance.backgroundTop, 0.72));
+    scrim.addColorStop(0.6, rgba(appearance.backgroundTop, 0.74));
     scrim.addColorStop(1, rgba(appearance.backgroundTop, 0));
     ctx.fillStyle = scrim;
     ctx.fillRect(0, 0, width, hudBottom);
@@ -1334,48 +2490,65 @@ function drawHud(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 
-  let titleSizeUsed = geometry.titleSize;
+  const blockStartY = hudPad;
+  const textStartX = portrait ? width / 2 : hudPad + spineGap;
   let cursorY = hudPad;
   if (appearance.showTitle) {
     const title = score.meta.title || trackLabel || 'Untitled';
     let titleFont = geometry.titleSize;
-    ctx.font = `800 ${titleFont.toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
+    ctx.font = `850 ${titleFont.toFixed(1)}px ${titleFontFamily}`;
     const natural = ctx.measureText(title).width;
     if (natural > textLimit) {
-      // Prefer a slightly smaller complete title over an ellipsis; long song
-      // names are common and the header is part of the video.
       titleFont = Math.max(geometry.titleSize * 0.62, titleFont * textLimit / natural * 0.98);
-      ctx.font = `800 ${titleFont.toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
+      ctx.font = `850 ${titleFont.toFixed(1)}px ${titleFontFamily}`;
     }
-    titleSizeUsed = titleFont;
     ctx.fillStyle = text;
+    if (!light) {
+      ctx.shadowColor = rgba(appearance.accent, 0.22);
+      ctx.shadowBlur = unit * 10;
+    }
     const displayTitle = truncate(ctx, title, Math.max(80, textLimit));
-    const baseline = cursorY + titleFont * 0.9;
-    const x = portrait ? width / 2 : hudPad;
+    const baseline = cursorY + titleFont * 0.88;
     ctx.textAlign = portrait ? 'center' : 'left';
-    ctx.fillText(displayTitle, x, baseline);
-    // Accent underline.
+    ctx.fillText(displayTitle, textStartX, baseline);
+    ctx.shadowBlur = 0;
+
+    // Editorial accent rule: centered symmetrical wings in portrait, sleek bar in landscape.
     const measured = ctx.measureText(displayTitle).width;
     const lineY = baseline + titleFont * 0.2;
-    const lineX = portrait ? width / 2 - measured / 2 : hudPad;
-    const line = ctx.createLinearGradient(lineX, 0, lineX + measured, 0);
-    line.addColorStop(0, rgba(appearance.accent, 0.9));
-    line.addColorStop(1, rgba(appearance.accent2, 0.1));
-    ctx.fillStyle = line;
-    ctx.fillRect(lineX, lineY, measured, Math.max(1.5, unit * 2.4));
-    cursorY = lineY + geometry.metaSize * 0.8;
+    const lineH = Math.max(1.5, unit * 2.4);
+    if (portrait) {
+      const wingW = Math.min(textLimit * 0.45, Math.max(measured * 0.7, unit * 120));
+      const line = ctx.createLinearGradient(width / 2 - wingW, 0, width / 2 + wingW, 0);
+      line.addColorStop(0, rgba(appearance.accent, 0));
+      line.addColorStop(0.25, rgba(appearance.accent, 0.85));
+      line.addColorStop(0.5, rgba('#ffffff', light ? 0.5 : 0.9));
+      line.addColorStop(0.75, rgba(appearance.accent2, 0.85));
+      line.addColorStop(1, rgba(appearance.accent2, 0));
+      ctx.fillStyle = line;
+      ctx.fillRect(width / 2 - wingW, lineY, wingW * 2, lineH);
+    } else {
+      const barW = Math.min(textLimit, Math.max(measured * 0.85, unit * 90));
+      const line = ctx.createLinearGradient(textStartX, 0, textStartX + barW, 0);
+      line.addColorStop(0, rgba(appearance.accent, 0.92));
+      line.addColorStop(0.6, rgba(appearance.accent2, 0.45));
+      line.addColorStop(1, rgba(appearance.accent2, 0));
+      ctx.fillStyle = line;
+      ctx.fillRect(textStartX, lineY, barW, lineH);
+    }
+    cursorY = lineY + geometry.metaSize * 0.62;
   } else {
-    cursorY = hudPad + geometry.metaSize * 0.4;
+    cursorY = hudPad + geometry.metaSize * 0.3;
   }
 
   if (appearance.showArtist && (score.meta.artist || score.meta.album)) {
-    ctx.font = `600 ${(geometry.metaSize * 1.05).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
+    ctx.font = `600 ${(geometry.metaSize * 1.04).toFixed(1)}px ${titleFontFamily}`;
     ctx.fillStyle = soft;
     ctx.textAlign = portrait ? 'center' : 'left';
     const artistLine = [score.meta.artist, score.meta.album].filter(Boolean).join('  ·  ');
-    const baseline = cursorY + geometry.metaSize * 1.1;
-    ctx.fillText(truncate(ctx, artistLine, textLimit), portrait ? width / 2 : hudPad, baseline);
-    cursorY = baseline + geometry.metaSize * 0.38;
+    const baseline = cursorY + geometry.metaSize * 1.08;
+    ctx.fillText(truncate(ctx, artistLine, textLimit), textStartX, baseline);
+    cursorY = baseline + geometry.metaSize * 0.62;
   }
 
   if (appearance.showMeta) {
@@ -1384,17 +2557,45 @@ function drawHud(
     const tuning = track.info.tuning.length > 0
       ? track.info.tuning.map((value) => tuningName(value)).filter(Boolean).join(' ')
       : '';
-    const meta = [
+    let keyBadge = '';
+    if (appearance.noteColorMode === 'key' && track.notes.length > 0) {
+      const idx = Math.max(0, Math.min(track.notes.length - 1, searchNotes(track.notes, 'tick', Math.max(0, tick), true) - 1));
+      const refNote = track.notes[idx];
+      if (refNote) keyBadge = `KEY ${keySignatureLabel(refNote.keySignature ?? 0, refNote.keySignatureType ?? 0)}`;
+    }
+    const pills = [
       `${Math.round(bpm)} BPM`,
-      trackLabel ? `${trackLabel}` : '',
-      tuning ? `TUNING ${tuning}` : '',
-      appearsPortrait(geometry) ? '' : `${track.info.stringCount} STRINGS`,
-    ].filter(Boolean).join('  ·  ');
-    ctx.font = `600 ${(geometry.metaSize * 0.88).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
-    ctx.fillStyle = soft;
-    ctx.textAlign = portrait ? 'center' : 'left';
-    const baseline = cursorY + geometry.metaSize * 1.05;
-    ctx.fillText(truncate(ctx, meta, textLimit), portrait ? width / 2 : hudPad, baseline);
+      keyBadge,
+      trackLabel || '',
+      tuning || '',
+    ].filter(Boolean);
+    const pillFontSize = geometry.metaSize * 0.78;
+    drawMetaPills(
+      ctx,
+      pills,
+      textStartX,
+      cursorY,
+      textLimit,
+      portrait,
+      unit,
+      pillFontSize,
+      titleFontFamily,
+      appearance,
+      light,
+    );
+    cursorY += pillFontSize * 1.75;
+  }
+
+  // Landscape vertical luminous accent spine flanking the editorial title block.
+  if (!portrait && (appearance.showTitle || appearance.showArtist || appearance.showMeta)) {
+    const spineH = Math.max(unit * 28, cursorY - blockStartY - unit * 2);
+    const spineW = Math.max(2, unit * 3.4);
+    const spine = ctx.createLinearGradient(0, blockStartY, 0, blockStartY + spineH);
+    spine.addColorStop(0, appearance.accent);
+    spine.addColorStop(1, rgba(appearance.accent2, 0.65));
+    ctx.fillStyle = spine;
+    roundRectPath(ctx, hudPad, blockStartY + unit * 3, spineW, spineH, spineW / 2);
+    ctx.fill();
   }
 
   // On pure-black frames the progress bar is inset: a full-bleed bar would put
@@ -1415,18 +2616,25 @@ function drawHud(
     gradient.addColorStop(1, appearance.accent2);
     ctx.fillStyle = gradient;
     ctx.fillRect(barX, y, barW * progress, barH);
-    // Playhead tick.
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(barX + Math.round(barW * progress) - Math.max(1, unit), y - barH * 1.2, Math.max(2, unit * 2), barH * 3.4);
+    // Luminous diamond playhead marker sitting cleanly above the bottom edge.
+    const headX = clamp(barX + barW * progress, barX + barH, barX + barW - barH);
+    const headR = Math.max(3, barH * 1.5);
+    const headY = Math.min(y + barH / 2, height - headR * 1.15);
+    ctx.fillStyle = rgba(appearance.accent, 0.36);
+    diamondPath(ctx, headX, headY, headR * 2.8, headR * 2.8);
+    ctx.fill();
+    ctx.fillStyle = light ? appearance.accent : '#ffffff';
+    diamondPath(ctx, headX, headY, headR * 1.65, headR * 1.65);
+    ctx.fill();
   }
 
   if (appearance.showWatermark && appearance.watermark.trim()) {
     ctx.textAlign = 'right';
-    ctx.font = `700 ${(unit * 9.5).toFixed(1)}px ${fontStack(appearance.titleFont, 'sans-serif')}`;
-    ctx.fillStyle = light ? 'rgba(36,27,16,0.42)' : 'rgba(226,238,252,0.4)';
+    ctx.font = `700 ${(unit * 9.5).toFixed(1)}px ${titleFontFamily}`;
+    ctx.fillStyle = light ? 'rgba(36,27,16,0.44)' : 'rgba(226,238,252,0.42)';
     const y = appearance.showProgress
-      ? height - barH - progressInset - unit * 5
-      : height - unit * 7;
+      ? height - barH - progressInset - unit * 6
+      : height - progressInset - unit * 7;
     ctx.fillText(`${appearance.watermark.trim()}  ·  alphaTab`, width - hudPad * 0.7, y);
   }
 
@@ -1531,29 +2739,30 @@ function drawLaneScene(
   effects: HitEffects,
   geometry: LaneGeometry,
   light: boolean,
+  perspective: boolean,
 ): void {
   const appearance = settings.appearance;
   const timeMode = settings.layout.spacing === 'time';
-  drawLanePanel(ctx, geometry, appearance);
-  drawStringLines(ctx, geometry, appearance);
-  if (appearance.showBeatGuides) drawBeatGuides(ctx, geometry, appearance, score, settings, frame);
+  const horizontal = geometry.orientation === 'horizontal';
+  const effectClockMs = frame.effectClockMs ?? frame.clockMs;
+  drawLanePanel(ctx, geometry, appearance, perspective);
 
   const visible: VisibleNote[] = [];
+  const pastSpanPx = horizontal ? geometry.hitX + geometry.noteW * 2 : height - geometry.hitY + geometry.noteH * 2;
+  const aheadSpanPx = horizontal ? width - geometry.hitX + geometry.noteW * 3 : geometry.hitY + geometry.noteH * 3;
   const pastMargin = timeMode
-    ? (height - geometry.hitY + geometry.noteH * 2) / Math.max(0.0001, geometry.pxPerMs)
-    : (height - geometry.hitY + geometry.noteH * 2) / Math.max(0.0001, geometry.pxPerTick);
+    ? pastSpanPx / Math.max(0.0001, geometry.pxPerMs)
+    : pastSpanPx / Math.max(0.0001, geometry.pxPerTick);
   const aheadMargin = timeMode
-    ? (geometry.hitY + geometry.noteH * 3) / Math.max(0.0001, geometry.pxPerMs)
-    : (geometry.hitY + geometry.noteH * 3) / Math.max(0.0001, geometry.pxPerTick);
-  // Binary-search the first note that can still intersect the window instead
-  // of skipping every past note from index 0: on a few-thousand-note score the
-  // linear skip dominated every single frame. A tail can only reach
-  // `noteSpan` past its head, which makes the bound exact.
+    ? aheadSpanPx / Math.max(0.0001, geometry.pxPerMs)
+    : aheadSpanPx / Math.max(0.0001, geometry.pxPerTick);
+
   const notes = track.notes;
   const bounds = scanBounds(notes);
   const firstIndex = timeMode
     ? searchNotes(notes, 'timeMs', frame.visualMs - pastMargin - bounds.noteSpanMs, false)
     : searchNotes(notes, 'tick', frame.visualTick - pastMargin - bounds.noteSpanTicks, false);
+  const approaches: Array<StringApproach | null> = new Array(geometry.stringCount).fill(null);
   for (let index = firstIndex; index < notes.length; index += 1) {
     const note = notes[index];
     if (timeMode) {
@@ -1563,38 +2772,51 @@ function drawLaneScene(
       if (note.endTick < frame.visualTick - pastMargin) continue;
       if (note.tick > frame.visualTick + aheadMargin) break;
     }
-    const { headY, endY } = mapY(note, settings, frame, geometry);
-    if (endY > height + geometry.noteH * 2) continue;
-    if (headY < -geometry.noteH * 3) continue;
-    const x = geometry.stringXs[clamp(note.string - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
+    const pos = mapNotePos(note, settings, frame, geometry);
+    if (horizontal) {
+      if (pos.endX < -geometry.noteW * 2) continue;
+      if (pos.x > width + geometry.noteW * 3) continue;
+    } else {
+      if (pos.endY > height + geometry.noteH * 2) continue;
+      if (pos.y < -geometry.noteH * 3) continue;
+    }
+    const col = clamp(note.string - 1, 0, geometry.stringCount - 1);
     const hit = frame.clockMs > note.timeMs + 0.01;
-    visible.push({ note, x, headY, endY, hit });
+    visible.push({ note, x: pos.x, y: pos.y, endX: pos.endX, endY: pos.endY, hit });
+    if (!hit) {
+      const p = horizontal
+        ? (pos.x >= geometry.hitX - geometry.noteW * 0.25 ? clamp01(1 - (pos.x - geometry.hitX) / Math.max(1, geometry.noteW * 3.4)) : 0)
+        : (pos.y <= geometry.hitY + geometry.noteH * 0.25 ? clamp01(1 - (geometry.hitY - pos.y) / Math.max(1, geometry.noteH * 3.4)) : 0);
+      if (p > (approaches[col]?.proximity ?? 0)) {
+        approaches[col] = { proximity: p, color: laneNoteColor(note, appearance) };
+      }
+    }
   }
 
+  drawStringLines(ctx, geometry, appearance, effects, effectClockMs, approaches);
+  if (appearance.showBeatGuides) drawBeatGuides(ctx, geometry, appearance, score, settings, frame);
+
   const merged = planMergedGroups(notes, settings, appearance, geometry);
-  // The judgement line acts as a mask: a note keeps the part that is still
-  // above the line until its top has crossed too. The hit effect still fires at
-  // the centre crossing, but the shape is clipped, not popped out.
-  const clipBottom = geometry.hitY + Math.max(0.5, geometry.unit * 0.4);
+  // The judgement line acts as a mask on the past side of the line.
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, width, clipBottom);
+  if (horizontal) {
+    const clipLeft = geometry.hitX - Math.max(0.5, geometry.unit * 0.4);
+    ctx.rect(clipLeft, 0, width - clipLeft, height);
+  } else {
+    const clipBottom = geometry.hitY + Math.max(0.5, geometry.unit * 0.4);
+    ctx.rect(0, 0, width, clipBottom);
+  }
   ctx.clip();
   drawMergedBodies(ctx, geometry, appearance, settings, frame, merged.groups);
-  // A link whose origin has already been hit keeps growing out of the hit line
-  // until the target crosses it, so the origin can be older than the visible
-  // window — but never older than the track's longest link span. On the other
-  // side, a link whose origin is more than a screen above the hit line is
-  // entirely off-canvas together with its target (the target is always drawn
-  // above the origin), which bounds the window exactly.
   const linkPast = timeMode
     ? Math.min(frame.visualMs - pastMargin, frame.clockMs - bounds.linkSpanMs - 1)
     : Math.min(
         frame.visualTick - pastMargin,
         tickAtTime(score.timeline, frame.clockMs) - bounds.linkSpanTicks - 1,
       );
-  const linkAhead = (geometry.hitY + geometry.noteH * 8)
-    / Math.max(0.0001, timeMode ? geometry.pxPerMs : geometry.pxPerTick);
+  const linkAheadPx = horizontal ? width - geometry.hitX + geometry.noteW * 8 : geometry.hitY + geometry.noteH * 8;
+  const linkAhead = linkAheadPx / Math.max(0.0001, timeMode ? geometry.pxPerMs : geometry.pxPerTick);
   const linkFrom = timeMode
     ? searchNotes(notes, 'timeMs', linkPast, false)
     : searchNotes(notes, 'tick', linkPast, false);
@@ -1603,26 +2825,26 @@ function drawLaneScene(
     : searchNotes(notes, 'tick', frame.visualTick + linkAhead, true);
   drawNoteLinks(ctx, geometry, appearance, settings, frame, notes, linkFrom, linkTo, merged.mergedSourceIds);
 
-  // Tails first, so capsule heads always sit above their own body.
   for (const entry of visible) {
     const color = laneNoteColor(entry.note, appearance);
-    drawTail(ctx, geometry, appearance, entry.note, entry, color);
+    drawTail(ctx, geometry, appearance, entry.note, entry, color, frame);
   }
+  drawChordBridges(ctx, geometry, appearance, visible, light);
 
-  // Note heads: draw them even after the hit until their top is below the line;
-  // the clip above supplies the natural cut.
   for (const entry of visible) {
-    if (entry.headY - geometry.noteH * 1.2 > geometry.hitY) continue;
+    if (horizontal ? entry.x + geometry.noteW * 1.2 < geometry.hitX : entry.y - geometry.noteH * 1.2 > geometry.hitY) continue;
     const color = laneNoteColor(entry.note, appearance);
     drawNoteHead(ctx, geometry, appearance, entry.note, entry, color, light, merged.mergedIds.has(entry.note.id));
   }
   ctx.restore();
 
-  const energy = effects.energy(frame.clockMs);
+  const energy = effects.energy(effectClockMs);
   if (appearance.hitFlash > 0 && energy > 0.001) {
+    const flashX = horizontal ? geometry.hitX : geometry.cx;
+    const flashY = horizontal ? geometry.cy : geometry.hitY;
     const flash = ctx.createRadialGradient(
-      geometry.cx, geometry.hitY, 0,
-      geometry.cx, geometry.hitY, Math.max(width * 0.25, geometry.span * 0.9),
+      flashX, flashY, 0,
+      flashX, flashY, Math.max(Math.min(width, height) * 0.32, geometry.span * 0.9),
     );
     flash.addColorStop(0, rgba(appearance.accent, 0.22 * energy * appearance.hitFlash));
     flash.addColorStop(0.55, rgba(appearance.accent2, 0.07 * energy * appearance.hitFlash));
@@ -1631,9 +2853,15 @@ function drawLaneScene(
     ctx.fillRect(0, 0, width, height);
   }
 
-  drawHitLine(ctx, geometry, appearance, energy);
-  effects.draw(ctx, frame.clockMs, { unit: geometry.unit, hitY: geometry.hitY });
-  drawLaneHud(ctx, geometry, appearance, frame, light);
+  drawHitLine(ctx, geometry, appearance, energy, effects, effectClockMs, approaches);
+  effects.draw(ctx, effectClockMs, {
+    unit: geometry.unit,
+    hitY: geometry.hitY,
+    hitX: geometry.hitX,
+    orientation: geometry.orientation,
+  });
+  drawStringLegend(ctx, geometry, appearance, track, light);
+  drawLaneHud(ctx, geometry, appearance, frame, light, energy);
 }
 
 /** Paint one complete preview/export frame. */
@@ -1654,9 +2882,11 @@ export function drawLaneFrame(
   const axis = settings.layout.perspectiveAxis;
   const angle = clamp(Number(settings.layout.perspectiveAngle) || 0, -60, 60);
   const perspective = (axis === 'vertical' || axis === 'horizontal') && Math.abs(angle) > 0.5;
+  const effectClockMs = frame.effectClockMs ?? frame.clockMs;
+  const bgEnergy = effects.energy(effectClockMs);
 
   ctx.clearRect(0, 0, width, height);
-  drawBackground(ctx, geometry, appearance, assets);
+  drawBackground(ctx, geometry, appearance, assets, frame, bgEnergy);
 
   let warped = false;
   if (perspective) {
@@ -1665,17 +2895,16 @@ export function drawLaneFrame(
     if (layerCtx) {
       layerCtx.setTransform(1, 0, 0, 1, 0, 0);
       layerCtx.clearRect(0, 0, width, height);
-      drawLaneScene(layerCtx, width, height, score, track, settings, frame, effects, geometry, light);
+      drawLaneScene(layerCtx, width, height, score, track, settings, frame, effects, geometry, light, true);
       drawPerspective(ctx, layer as HTMLCanvasElement, width, height, axis as 'vertical' | 'horizontal', angle);
       warped = true;
     }
   }
   if (!warped) {
-    drawLaneScene(ctx, width, height, score, track, settings, frame, effects, geometry, light);
+    drawLaneScene(ctx, width, height, score, track, settings, frame, effects, geometry, light, false);
   }
 
   if (appearance.backgroundMode === 'black') drawFrameEdgeFade(ctx, width, height);
-  drawStringLegend(ctx, geometry, appearance, track, light);
   drawHud(ctx, geometry, appearance, score, track, frame, track.info.name);
   return geometry;
 }

@@ -23,7 +23,8 @@ function note(tick: number, endTick: number, string = 1): LaneNote {
   return {
     id: tick, tick, endTick, timeMs: tick / 1.92, endTimeMs: endTick / 1.92,
     durationMs: (endTick - tick) / 1.92, string, fret: 0, text: '0', velocity: 0.8,
-    barIndex: 0, beatIndex: 0, occurrence: 1, chordSize: 1, tags: [], tieCount: 0,
+    barIndex: 0, beatIndex: 0, voiceIndex: 0, keySignature: 0, keySignatureType: 0,
+    occurrence: 1, chordSize: 1, tags: [], tieCount: 0,
   };
 }
 

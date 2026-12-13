@@ -5,6 +5,7 @@ import {
   DEFAULT_VIDEO,
   RESOLUTIONS,
   type AppearanceSettings,
+  type LaneNote,
   type ProjectSettings,
 } from '../core/types';
 
@@ -15,6 +16,8 @@ const UI_KEY = 'tabfall.ui.v1';
 interface UiState {
   /** The score card in the sidebar collapsed to a single summary row. */
   scoreCardCollapsed?: boolean;
+  /** The inspector sidebar collapsed for full-width theater preview. */
+  sidebarCollapsed?: boolean;
 }
 
 function loadUiState(): UiState {
@@ -44,6 +47,14 @@ export function saveScoreCardCollapsed(collapsed: boolean): void {
   saveUiState({ scoreCardCollapsed: collapsed });
 }
 
+export function loadSidebarCollapsed(): boolean {
+  return loadUiState().sidebarCollapsed === true;
+}
+
+export function saveSidebarCollapsed(collapsed: boolean): void {
+  saveUiState({ sidebarCollapsed: collapsed });
+}
+
 export function defaultSettings(): ProjectSettings {
   return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as ProjectSettings;
 }
@@ -53,18 +64,34 @@ export function loadSettings(): ProjectSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultSettings();
     const parsed = JSON.parse(raw) as Partial<ProjectSettings>;
+    const rawMode = String((parsed.appearance as any)?.noteColorMode ?? '');
+    const migratedColorMode = rawMode === 'uniform' || rawMode === 'voice' || rawMode === 'key'
+      ? rawMode
+      : (rawMode === 'accent' ? 'uniform' : DEFAULT_APPEARANCE.noteColorMode);
     const appearance: AppearanceSettings = {
       ...JSON.parse(JSON.stringify(DEFAULT_APPEARANCE)),
       ...(parsed.appearance ?? {}),
+      noteColorMode: migratedColorMode,
       // Data URLs are intentionally session-only: a large background photo
       // would blow through the localStorage quota and break saving.
       backgroundImage: null,
     };
+    if (!Array.isArray(appearance.voiceColors) || appearance.voiceColors.length < 4) {
+      appearance.voiceColors = [...DEFAULT_APPEARANCE.voiceColors];
+    }
+    if (!Array.isArray(appearance.keyColors) || appearance.keyColors.length < 12) {
+      appearance.keyColors = [...DEFAULT_APPEARANCE.keyColors];
+    }
     if (!Array.isArray(appearance.stringColors) || appearance.stringColors.length < 8) {
       appearance.stringColors = [...DEFAULT_APPEARANCE.stringColors];
     }
+    const layout = {
+      ...DEFAULT_LAYOUT,
+      ...(parsed.layout ?? {}),
+      orientation: parsed.layout?.orientation === 'horizontal' ? 'horizontal' as const : 'vertical' as const,
+    };
     return {
-      layout: { ...DEFAULT_LAYOUT, ...(parsed.layout ?? {}) },
+      layout,
       appearance,
       video: { ...DEFAULT_VIDEO, ...(parsed.video ?? {}) },
     };
@@ -110,10 +137,26 @@ export function formatResolution(width: number, height: number): string {
   return `${width}×${height}`;
 }
 
-export function estimateExportBytes(settings: ProjectSettings, durationMs: number): number {
+export function estimateExportBytes(settings: ProjectSettings, totalDurationMs: number): number {
   const { width, height, fps, quality } = settings.video;
   const factor = quality === 'low' ? 0.45 : quality === 'high' ? 1.7 : 1;
   const bitrate = Math.min(30_000_000, Math.max(2_000_000, width * height * (fps >= 50 ? 8 : 4.5))) * factor;
-  const seconds = (durationMs + settings.layout.leadInSec * 1000 + settings.layout.outroSec * 1000) / 1000;
-  return Math.round((bitrate / 8 + 160_000 / 8) * seconds);
+  const seconds = Math.max(0, totalDurationMs) / 1000;
+  const audioBytesPerSec = settings.video.includeAudio ? 160_000 / 8 : 0;
+  return Math.round((bitrate / 8 + audioBytesPerSec) * seconds);
+}
+
+/** Bucket note counts along the song timeline into normalized 0..1 bars for the scrubber. */
+export function buildNoteDensity(notes: LaneNote[], durationMs: number, buckets = 84): number[] {
+  if (!notes.length || !(durationMs > 0) || buckets < 1) return [];
+  const counts = new Array<number>(buckets).fill(0);
+  let peak = 0;
+  for (const note of notes) {
+    const ratio = Math.min(0.9999, Math.max(0, note.timeMs / durationMs));
+    const idx = Math.floor(ratio * buckets);
+    counts[idx] += 1;
+    if (counts[idx] > peak) peak = counts[idx];
+  }
+  if (peak <= 0) return counts;
+  return counts.map((c) => Math.pow(c / peak, 0.72));
 }

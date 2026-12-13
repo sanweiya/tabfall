@@ -13,10 +13,10 @@ import {
   WebMOutputFormat,
 } from 'mediabunny';
 import type { LaneAssets } from './render/lane';
-import { computeGeometry, drawLaneFrame, laneNoteColor, type LaneFrame } from './render/lane';
+import { computeGeometry, drawLaneFrame, laneNoteColor, noteHitPoint, type LaneFrame } from './render/lane';
 import { HitEffects } from './render/effects';
 import { ScrollSmoother, TICKS_PER_QUARTER, smoothingLookaheadMs, tickAtTimeUnclamped } from './timeline';
-import type { ExportContainer, LoadedScore, ProjectSettings, TrackScore } from './types';
+import type { ExportContainer, LoadedScore, ProjectSettings, SmoothLookahead, TrackScore } from './types';
 
 export interface ExportVideoOptions {
   width: number;
@@ -41,6 +41,50 @@ export interface ExportVideoResult {
 
 const AUDIO_RATE = 48000;
 const AUDIO_CHUNK = 960;
+const EXPORT_AUDIO_INIT_TIMEOUT_MS = 25_000;
+
+interface SynthAudioResult {
+  buffer: AudioBuffer;
+  warning?: string;
+}
+
+/**
+ * Race `api.exportAudio(...)` against both user cancellation and a hard timeout.
+ * If the worker fails to boot (404 / CSP), alphaTab's promise never settles;
+ * this guarantees the UI never hangs forever and any late exporter is cleaned up.
+ */
+function awaitAudioExporter(
+  promise: Promise<any>,
+  timeoutMs: number,
+  isCancelled?: () => boolean,
+): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (ok: boolean, value: any) => {
+      if (settled) {
+        if (ok && value && typeof value.destroy === 'function') {
+          try { value.destroy(); } catch { /* ignore */ }
+        }
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+      if (ok) resolve(value);
+      else reject(value);
+    };
+    const timer = window.setTimeout(() => {
+      finish(false, new Error('音频合成器初始化超时，请检查 worker 资源或刷新页面重试'));
+    }, timeoutMs);
+    const poll = window.setInterval(() => {
+      if (isCancelled?.()) finish(false, new Error('cancelled'));
+    }, 150);
+    promise.then(
+      (exporter) => finish(true, exporter),
+      (error) => finish(false, error),
+    );
+  });
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -90,14 +134,20 @@ async function synthesizeScoreAudio(
   selectedTrackIndex: number,
   onProgress?: (ratio: number) => void,
   isCancelled?: () => boolean,
-): Promise<AudioBuffer> {
+): Promise<SynthAudioResult> {
   const soundFonts: Uint8Array[] = [];
+  let warning: string | undefined;
   try {
     const response = await fetch(soundfontUrl);
-    if (response.ok) soundFonts.push(new Uint8Array(await response.arrayBuffer()));
+    if (response.ok) {
+      soundFonts.push(new Uint8Array(await response.arrayBuffer()));
+    } else {
+      warning = `音色库加载失败（HTTP ${response.status}），合成音轨可能无声`;
+    }
   } catch {
-    // The synth still renders without a custom soundfont.
+    warning = '音色库加载失败，合成音轨可能无声';
   }
+  if (isCancelled?.()) throw new Error('cancelled');
   // The preview plays the selected track solo. The offline synthesizer needs
   // the same treatment; otherwise the export mixes every instrument in the
   // score even though the lane shows only one. Track 0 is a valid key, so the
@@ -106,15 +156,19 @@ async function synthesizeScoreAudio(
   for (const track of api.score?.tracks ?? []) {
     trackVolume.set(Number(track.index), Number(track.index) === selectedTrackIndex ? 1 : 0);
   }
-  const exporter = await api.exportAudio({
-    soundFonts,
-    sampleRate: AUDIO_RATE,
-    useSyncPoints: false,
-    masterVolume: 1,
-    metronomeVolume: 0,
-    trackVolume,
-    trackTranspositionPitches: new Map(),
-  });
+  const exporter = await awaitAudioExporter(
+    api.exportAudio({
+      soundFonts,
+      sampleRate: AUDIO_RATE,
+      useSyncPoints: false,
+      masterVolume: 1,
+      metronomeVolume: 0,
+      trackVolume,
+      trackTranspositionPitches: new Map(),
+    }),
+    EXPORT_AUDIO_INIT_TIMEOUT_MS,
+    isCancelled,
+  );
   const chunks: Float32Array[] = [];
   let renderedMs = 0;
   const expected = Math.max(1, Number(api.endTime) || 1);
@@ -131,7 +185,7 @@ async function synthesizeScoreAudio(
     try { exporter.destroy(); } catch { /* already destroyed */ }
   }
   if (chunks.length === 0) throw new Error('合成器没有返回音频');
-  return encodeStereoFromChunks(chunks);
+  return { buffer: encodeStereoFromChunks(chunks), warning };
 }
 
 interface SyncMapPoint {
@@ -330,13 +384,14 @@ async function buildSoundtrack(
   }
 
   try {
-    const synthesized = await synthesizeScoreAudio(
+    const synthResult = await synthesizeScoreAudio(
       api,
       options.soundfontUrl,
       trackIndex,
       (ratio) => onProgress(ratio * 0.6),
       options.isCancelled,
     );
+    const synthesized = synthResult.buffer;
     if (options.isCancelled()) throw new Error('cancelled');
     const totalDurationMs = leadInMs + scoreDurationMs + outroMs;
     const totalFrames = Math.max(1, Math.ceil(totalDurationMs / 1000 * AUDIO_RATE));
@@ -357,6 +412,7 @@ async function buildSoundtrack(
       buffer: output,
       source: 'synth',
       timing: straightTiming(leadInMs, scoreDurationMs, outroMs),
+      warning: synthResult.warning,
     };
   } catch (error) {
     if ((error as Error).message === 'cancelled') throw error;
@@ -543,6 +599,29 @@ export function estimateExportDurationMs(
   }
 }
 
+/**
+ * Map a video frame index to (clockMs, scoreTime, laneTime):
+ * - During lead-in (`clockMs < 0`): `laneTime = clockMs` extrapolates backwards so
+ *   notes fall toward the hit line during the countdown.
+ * - During playback (`0 <= clockMs <= audioSpanMs`): `laneTime = scoreTime`.
+ * - During outro (`clockMs > audioSpanMs`): `overrunMs = clockMs - audioSpanMs`
+ *   keeps the lane scrolling and hit effects ageing smoothly past the last note.
+ */
+export function computeExportFrameTime(
+  frameIndex: number,
+  fps: number,
+  leadInMs: number,
+  audioSpanMs: number,
+  scoreAtClock: (clockMs: number) => number,
+): { clockMs: number; scoreTime: number; laneTime: number } {
+  const timeMs = (frameIndex / fps) * 1000;
+  const clockMs = timeMs - leadInMs;
+  const scoreTime = scoreAtClock(clockMs);
+  const overrunMs = Math.max(0, clockMs - audioSpanMs);
+  const laneTime = clockMs < 0 ? clockMs : scoreTime + overrunMs;
+  return { clockMs, scoreTime, laneTime };
+}
+
 /** Render and mux the whole video. */
 export async function exportVideo(
   api: any,
@@ -556,8 +635,9 @@ export async function exportVideo(
   const outroMs = Math.max(0, options.outroMs);
   const scoreDurationMs = loaded.meta.durationMs;
   const fps = clamp(Math.round(options.fps), 10, 120);
-  const width = clamp(Math.round(options.width), 160, 4096);
-  const height = clamp(Math.round(options.height), 90, 4096);
+  // Video encoders (especially H.264 / YUV420) require even dimensions.
+  const width = Math.max(160, Math.round(clamp(options.width, 160, 4096) / 2) * 2);
+  const height = Math.max(90, Math.round(clamp(options.height, 90, 4096) / 2) * 2);
 
   options.onProgress(1, 'audio');
   const soundtrack = await buildSoundtrack(api, loaded, track.info.index, { ...options, width, height, fps }, (ratio) => {
@@ -620,33 +700,27 @@ export async function exportVideo(
     const effects = new HitEffects();
     const smoother = new ScrollSmoother();
     const smoothing = clamp(settings.layout.smoothing, 0, 1);
-    const lookaheadMs = smoothingLookaheadMs(smoothing, settings.layout.lookahead);
+    const lookaheadMode = settings.layout.lookahead;
+    const lookaheadMs = smoothingLookaheadMs(smoothing, lookaheadMode);
     const timeMode = settings.layout.spacing === 'time';
+    const geometry = computeGeometry(width, height, track, settings);
     let hitIndex = 0;
     let combo = 0;
-    let lastTick = 0;
     try {
       for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
         if (options.isCancelled()) throw new Error('cancelled');
         if (encodeError) throw encodeError;
-        const timeMs = frameIndex / fps * 1000;
-        const clockMs = timeMs - leadInMs;
-        const scoreTime = soundtrack.timing.scoreAtClock(clockMs);
-        // Mirror the preview: the countdown runs on the negative (extrapolated)
-        // timeline so the first notes are already falling above the hit line
-        // when the audio starts. Clamping to score 0 during the lead-in would
-        // freeze every note at its start position for the whole countdown.
-        // Past the end of the score the preview keeps the clock running through
-        // the outro (tickAtTimeUnclamped extrapolates), while scoreAtClock is
-        // clamped for hit detection; add that overrun back for the drawing clock.
-        const overrunMs = Math.max(0, clockMs - (leadInMs + soundtrack.timing.audioSpanMs));
-        const laneTime = clockMs < 0 ? clockMs : scoreTime + overrunMs;
+        const { clockMs, scoreTime, laneTime } = computeExportFrameTime(
+          frameIndex,
+          fps,
+          leadInMs,
+          soundtrack.timing.audioSpanMs,
+          soundtrack.timing.scoreAtClock,
+        );
         const anchor = timeMode ? laneTime : tickAtTimeUnclamped(loaded.timeline, laneTime);
         const targetPosition = timeMode ? laneTime + lookaheadMs : tickAtTimeUnclamped(loaded.timeline, laneTime + lookaheadMs);
         const dt = 1 / fps;
-        const visual = smoothPosition(smoother, targetPosition, anchor, dt, smoothing, timeMode);
-        lastTick = timeMode ? tickAtTimeUnclamped(loaded.timeline, laneTime) : visual;
-        const geometry = computeGeometry(width, height, track, settings);
+        const visual = smoothPosition(smoother, targetPosition, anchor, dt, smoothing, lookaheadMode, timeMode);
         // Hits only exist once the score clock is running; during the lead-in
         // scoreTime stays at 0 and would otherwise fire every note at time 0.
         while (clockMs >= 0 && hitIndex < track.notes.length && track.notes[hitIndex].timeMs <= scoreTime + 0.01) {
@@ -654,10 +728,10 @@ export async function exportVideo(
           hitIndex += 1;
           combo += 1;
           if (scoreTime - note.timeMs <= 240) {
-            const x = geometry.stringXs[clamp(note.string - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
+            const { x, y } = noteHitPoint(geometry, note.string);
             const color = laneNoteColor(note, settings.appearance);
             effects.spawn(
-              x, geometry.hitY, color, settings.appearance.accent2, note.timeMs,
+              x, y, color, settings.appearance.accent2, note.timeMs,
               settings.appearance.hitEffect,
               settings.appearance.effectIntensity * (note.chordSize > 2 ? 0.72 : 1),
               settings.appearance.effectDuration,
@@ -711,12 +785,14 @@ export async function exportVideo(
   if (!buffer || buffer.byteLength === 0) throw new Error('导出的视频为空');
   const mimeType = options.container === 'mp4' ? 'video/mp4' : 'video/webm';
   options.onProgress(100, 'finalize');
-  let warning = soundtrack.warning;
+  const warnings: string[] = [];
+  if (soundtrack.warning) warnings.push(soundtrack.warning);
   if (withAudio && options.container === 'mp4' && audioCodec === 'opus') {
-    warning = '当前浏览器不支持 AAC 编码，MP4 使用 Opus 音轨（Chrome / VLC 可播放）';
+    warnings.push('当前浏览器不支持 AAC 编码，MP4 使用 Opus 音轨（Chrome / VLC 可播放）');
   } else if (soundtrack.buffer && !withAudio) {
-    warning = '浏览器没有可用的音频编码器，已导出无声视频';
+    warnings.push('浏览器没有可用的音频编码器，已导出无声视频');
   }
+  const warning = warnings.length > 0 ? warnings.join('；') : undefined;
   return {
     blob: new Blob([buffer], { type: mimeType }),
     audioSource: withAudio ? soundtrack.source : null,
@@ -730,11 +806,12 @@ function smoothPosition(
   anchor: number,
   dt: number,
   strength: number,
+  mode: SmoothLookahead,
   timeMode: boolean,
 ): number {
   if (!(strength > 0.001)) {
     smoother.reset(anchor);
     return anchor;
   }
-  return smoother.update(target, { strength, dt, mode: 'normal', anchor }, timeMode ? 6000 : TICKS_PER_QUARTER * 8);
+  return smoother.update(target, { strength, dt, mode, anchor }, timeMode ? 6000 : TICKS_PER_QUARTER * 8);
 }

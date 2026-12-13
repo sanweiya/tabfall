@@ -17,14 +17,17 @@ import {
 import { EffectsPanel, LayoutPanel, LookPanel, VideoPanel } from './panels';
 import { Icons, Select, TextInput, Toggle } from './ui/controls';
 import {
+  buildNoteDensity,
   formatBytes,
   formatClock,
   formatResolution,
   loadScoreCardCollapsed,
   loadSettings,
+  loadSidebarCollapsed,
   resolutionId,
   saveScoreCardCollapsed,
   saveSettings,
+  saveSidebarCollapsed,
 } from './storage';
 
 type PanelTab = 'layout' | 'look' | 'effects' | 'video';
@@ -52,9 +55,16 @@ const IDLE_EXPORT: ExportUi = {
 const TABS: Array<{ id: PanelTab; label: string; icon: React.ReactNode }> = [
   { id: 'layout', label: '布局', icon: Icons.layout },
   { id: 'look', label: '外观', icon: Icons.palette },
-  { id: 'effects', label: '特效', icon: Icons.spark },
-  { id: 'video', label: '视频', icon: Icons.video },
+  { id: 'effects', label: '动效', icon: Icons.spark },
+  { id: 'video', label: '导出', icon: Icons.video },
 ];
+
+const QUICK_ASPECTS = [
+  { label: '16:9', width: 1920, height: 1080 },
+  { label: '9:16', width: 1080, height: 1920 },
+  { label: '1:1', width: 1080, height: 1080 },
+  { label: '4:5', width: 1080, height: 1350 },
+] as const;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -95,8 +105,6 @@ function ScoreCard(props: {
     </span>
   );
   if (props.collapsed) {
-    // One row, so the settings panels below get their vertical space back while
-    // dialling things in. The whole row is the toggle.
     return (
       <button
         type="button"
@@ -130,14 +138,18 @@ function ScoreCard(props: {
           aria-expanded={true}
           aria-controls="tf-score-body"
           aria-label="折叠曲谱信息"
-          title="折叠曲谱信息，给下面的设置腾地方"
+          title="折叠曲谱信息，给参数腾出空间"
         >
           <span className="tf-score-chevron is-open" aria-hidden="true">{Icons.chevron}</span>
         </button>
       </div>
       <div className="tf-score-body" id="tf-score-body">
-        <h2>{title}</h2>
-        <p className="tf-score-artist">{loaded.meta.artist || '未知艺术家'}{loaded.meta.album ? ` · ${loaded.meta.album}` : ''}</p>
+        <div className="tf-score-title-row">
+          <div className="tf-score-titles">
+            <h2>{title}</h2>
+            <p className="tf-score-artist">{loaded.meta.artist || '未知艺术家'}{loaded.meta.album ? ` · ${loaded.meta.album}` : ''}</p>
+          </div>
+        </div>
         <div className="tf-score-stats">
           <span><b>{Math.round(loaded.meta.tempo)}</b> BPM</span>
           <span><b>{loaded.meta.barCount}</b> 小节</span>
@@ -226,12 +238,17 @@ function ExportDialog(props: {
   const { settings, loaded, state } = props;
   if (!props.open) return null;
   const video = settings.video;
+  const appearance = settings.appearance;
   const totalMs = loaded
     ? estimateExportDurationMs(loaded, settings.layout.leadInSec * 1000, settings.layout.outroSec * 1000)
     : props.durationMs + settings.layout.leadInSec * 1000 + settings.layout.outroSec * 1000;
   const running = state.status === 'running';
   const currentResolution = resolutionId(video.width, video.height);
   const close = () => { if (!running) props.onClose(); };
+  const thumbBg = appearance.backgroundMode === 'black'
+    ? '#000000'
+    : `linear-gradient(150deg, ${appearance.backgroundTop}, ${appearance.backgroundBottom})`;
+
   return (
     <div className="tf-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <div className="tf-modal" role="dialog" aria-modal="true" aria-label="导出视频">
@@ -254,7 +271,7 @@ function ExportDialog(props: {
                 {state.phase === 'audio'
                   ? 'alphaTab 正在离线合成音频 / 解码内置伴奏。'
                   : state.phase === 'video'
-                    ? '音游谱面逐帧渲染，不会录屏；导出期间请保持标签页在前台。'
+                    ? '音游谱面逐帧渲染，不会录屏；导出期间请保持标签页开启。'
                     : 'WebCodecs 正在写入容器索引。'}
               </p>
               <div className="tf-progress-track"><span style={{ width: `${state.progress}%` }} /></div>
@@ -275,14 +292,21 @@ function ExportDialog(props: {
         ) : (
           <>
             <div className="tf-export-summary">
-              <div className="tf-export-thumb">
+              <div
+                className="tf-export-thumb"
+                style={{
+                  background: thumbBg,
+                  borderColor: `${appearance.accent}44`,
+                }}
+              >
+                <i className="tf-export-thumb-bar" style={{ background: appearance.accent }} />
                 <span>{loaded ? (loaded.meta.title || 'Untitled') : 'No score'}</span>
                 <small>{formatResolution(video.width, video.height)} · {video.fps} fps · {video.container.toUpperCase()}</small>
               </div>
               <div className="tf-export-facts">
                 <span><b>{formatClock(totalMs)}</b> 成片时长</span>
                 <span><b>{Math.ceil(totalMs / 1000 * video.fps).toLocaleString()}</b> 帧</span>
-                <span><b>{video.includeAudio ? '有音轨' : '静音'}</b> 声音</span>
+                <span><b>{video.includeAudio ? (loaded?.meta.hasBackingTrack ? '内置伴奏' : '合成音轨') : '静音'}</b> 声音</span>
               </div>
             </div>
 
@@ -292,7 +316,7 @@ function ExportDialog(props: {
                 value={currentResolution}
                 options={[
                   ...RESOLUTIONS.map((entry) => ({ value: entry.id, label: entry.label })),
-                  { value: 'custom', label: '自定义（在视频面板调整）' },
+                  { value: 'custom', label: '自定义（在导出面板调整）' },
                 ]}
                 onChange={(value) => {
                   if (value === 'custom') return;
@@ -347,10 +371,10 @@ function ExportDialog(props: {
             </div>
 
             {!('VideoEncoder' in window) && (
-              <p className="tf-warning">当前浏览器不支持 WebCodecs 离线编码，请使用 Chrome / Edge 最新版。</p>
+              <p className="tf-warning">当前浏览器不支持 WebCodecs 离线编码，请使用 Chrome / Edge 或 Firefox 130+（远程访问需 HTTPS）。</p>
             )}
             {state.error && <p className="tf-warning is-error">{state.error}</p>}
-            <p className="tf-hint">导出使用与预览完全相同的渲染函数；不会进行屏幕录制，成片不会有浏览器 UI 或掉帧。</p>
+            <p className="tf-hint">导出与预览共用同一渲染管线；非录屏，成片无 UI 遮挡与掉帧。</p>
 
             <div className="tf-modal-actions">
               <button type="button" className="tf-btn is-ghost" onClick={props.onClose}>取消</button>
@@ -373,8 +397,6 @@ function ExportDialog(props: {
 export function App(): React.ReactElement {
   const [settings, setSettings] = React.useState<ProjectSettings>(() => loadSettings());
   const settingsRef = React.useRef(settings);
-  // Keep the synchronous mirror fresh during render: a slider change followed
-  // by a click in the same frame must reach the engine/exporter immediately.
   settingsRef.current = settings;
   const [loaded, setLoaded] = React.useState<LoadedScore | null>(null);
   const [trackIndex, setTrackIndex] = React.useState(0);
@@ -390,8 +412,10 @@ export function App(): React.ReactElement {
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportState, setExportState] = React.useState<ExportUi>(IDLE_EXPORT);
   const [volume, setVolume] = React.useState(0.85);
+  const [muted, setMuted] = React.useState(false);
   const [viewport, setViewport] = React.useState({ width: 0, height: 0 });
   const [scoreCardCollapsed, setScoreCardCollapsed] = React.useState(() => loadScoreCardCollapsed());
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(() => loadSidebarCollapsed());
 
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
@@ -405,7 +429,7 @@ export function App(): React.ReactElement {
   const notify = React.useCallback((kind: ToastState['kind'], text: string) => {
     window.clearTimeout(toastTimer.current);
     setToast({ kind, text });
-    toastTimer.current = window.setTimeout(() => setToast(null), 4200);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3800);
   }, []);
 
   const showStatus = React.useCallback((next: AppStatus) => setStatus(next), []);
@@ -455,7 +479,6 @@ export function App(): React.ReactElement {
       engine.destroy();
       engineRef.current = null;
     };
-    // The engine owns the alphaTab instance for the lifetime of the app.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notify, showStatus]);
 
@@ -470,8 +493,6 @@ export function App(): React.ReactElement {
   }, [settings.appearance.backgroundImage]);
 
   React.useEffect(() => {
-    // Belt and braces for browsers that scroll a focused control into view even
-    // when the layout is pinned: the tool itself only ever scrolls the sidebar.
     const resetWindowScroll = () => {
       if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
       const scrolling = document.scrollingElement;
@@ -479,8 +500,6 @@ export function App(): React.ReactElement {
         scrolling.scrollTop = 0;
         scrolling.scrollLeft = 0;
       }
-      // `overflow: clip` should make this impossible, but older engines may
-      // still move an overflow-hidden ancestor when a control receives focus.
       const app = document.querySelector<HTMLElement>('.tf-app');
       if (app && (app.scrollTop !== 0 || app.scrollLeft !== 0)) {
         app.scrollTop = 0;
@@ -512,7 +531,7 @@ export function App(): React.ReactElement {
 
   const fit = React.useMemo(() => {
     const aspect = settings.video.width / Math.max(1, settings.video.height);
-    const maxW = Math.max(0, viewport.width - 28);
+    const maxW = Math.max(0, viewport.width - 36);
     const maxH = Math.max(0, viewport.height - 28);
     const width = Math.min(maxW, maxH * aspect);
     return { width: Math.max(1, Math.floor(width)), height: Math.max(1, Math.floor(width / aspect)) };
@@ -575,22 +594,36 @@ export function App(): React.ReactElement {
     });
   }, []);
 
-  const loadFile = React.useCallback((file: File) => {
-    // Swapping the score mid-render would leave the exporter drawing the old
-    // one while the UI shows the new one.
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarCollapsed((previous) => {
+      const next = !previous;
+      saveSidebarCollapsed(next);
+      return next;
+    });
+  }, []);
+
+  const resetExportBeforeScoreChange = React.useCallback((): boolean => {
     if (exportState.status === 'running') {
       notify('info', '正在导出，完成或取消后再换谱');
-      return;
+      return false;
     }
     setExportState((previous) => {
-      // The previous result's blob URL lives until the dialog closes; dropping a
-      // new score used to replace it without revoking, leaking the whole video.
       if (previous.url) URL.revokeObjectURL(previous.url);
       return IDLE_EXPORT;
     });
+    return true;
+  }, [exportState.status, notify]);
+
+  const loadFile = React.useCallback((file: File) => {
+    if (!resetExportBeforeScoreChange()) return;
     setFileName(file.name);
     engineRef.current?.loadFile(file);
-  }, [exportState.status, notify]);
+  }, [resetExportBeforeScoreChange]);
+
+  const loadDemoScore = React.useCallback(() => {
+    if (!resetExportBeforeScoreChange()) return;
+    engineRef.current?.loadDemo(DEMO_TEX);
+  }, [resetExportBeforeScoreChange]);
 
   const onFileInput = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -599,13 +632,18 @@ export function App(): React.ReactElement {
   };
 
   const onBackgroundFile = React.useCallback((file: File) => {
+    if (!file.type.startsWith('image/')) {
+      notify('error', '请选择图片文件作为背景');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const value = String(reader.result || '');
       if (value) updateAppearance({ backgroundImage: value });
     };
+    reader.onerror = () => notify('error', '无法读取背景图文件');
     reader.readAsDataURL(file);
-  }, [updateAppearance]);
+  }, [notify, updateAppearance]);
 
   const togglePlay = React.useCallback(() => {
     const engine = engineRef.current;
@@ -623,6 +661,12 @@ export function App(): React.ReactElement {
     setClock(value);
   }, []);
 
+  const stepClock = React.useCallback((deltaMs: number) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    seek(clamp(engine.currentClock + deltaMs, 0, duration));
+  }, [duration, seek]);
+
   const changeTrack = React.useCallback((index: number) => {
     engineRef.current?.setTrack(index);
     setTrackIndex(index);
@@ -630,21 +674,50 @@ export function App(): React.ReactElement {
 
   const changeVolume = React.useCallback((value: number) => {
     setVolume(value);
+    const isZero = value <= 0.001;
+    setMuted(isZero);
     engineRef.current?.setVolume(value);
   }, []);
 
+  const toggleMute = React.useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      const applied = next ? 0 : (volume > 0.01 ? volume : 0.85);
+      if (!next && volume <= 0.01) setVolume(0.85);
+      engineRef.current?.setVolume(applied);
+      return next;
+    });
+  }, [volume]);
+
+  const testHitEffect = React.useCallback(() => {
+    engineRef.current?.triggerPreviewEffect();
+  }, []);
+
+  const closeExport = React.useCallback(() => {
+    setExportOpen(false);
+    if (exportState.status !== 'running') {
+      window.setTimeout(() => {
+        setExportState((previous) => {
+          if (previous.url) URL.revokeObjectURL(previous.url);
+          return IDLE_EXPORT;
+        });
+      }, 120);
+    }
+  }, [exportState.status]);
+
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (exportOpen) {
+        if (event.key === 'Escape' && exportState.status !== 'running') {
+          event.preventDefault();
+          closeExport();
+        }
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase() ?? '';
-      // Text fields, selects and sliders own the arrow keys. Buttons do not, and
-      // clicking play/restart leaves one focused — swallowing every shortcut
-      // afterwards would make ← / → / Home silently dead right when the user
-      // wants them most.
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
       if (event.code === 'Space') {
-        // A focused button activates natively on Space; handling it here as well
-        // would toggle playback twice.
         if (tag === 'button') return;
         event.preventDefault();
         togglePlay();
@@ -653,19 +726,17 @@ export function App(): React.ReactElement {
         seek(0);
       } else if (event.code === 'ArrowLeft') {
         event.preventDefault();
-        const engine = engineRef.current;
-        if (engine) seek(Math.max(0, engine.currentClock - 1000));
+        stepClock(-1000);
       } else if (event.code === 'ArrowRight') {
         event.preventDefault();
-        const engine = engineRef.current;
-        if (engine) seek(Math.min(duration, engine.currentClock + 1000));
+        stepClock(1000);
       } else if (event.key === 'e' || event.key === 'E') {
         if (loaded && !event.metaKey && !event.ctrlKey && !event.altKey) setExportOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [duration, loaded, seek, togglePlay]);
+  }, [closeExport, exportOpen, exportState.status, loaded, seek, stepClock, togglePlay]);
 
   React.useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
@@ -715,18 +786,6 @@ export function App(): React.ReactElement {
     }
   }, [loaded, notify]);
 
-  const closeExport = React.useCallback(() => {
-    setExportOpen(false);
-    if (exportState.status !== 'running') {
-      window.setTimeout(() => {
-        setExportState((previous) => {
-          if (previous.url) URL.revokeObjectURL(previous.url);
-          return IDLE_EXPORT;
-        });
-      }, 120);
-    }
-  }, [exportState.status]);
-
   const downloadResult = React.useCallback(() => {
     if (!exportState.url) return;
     const anchor = document.createElement('a');
@@ -743,6 +802,11 @@ export function App(): React.ReactElement {
   const audioLabel = loaded ? (loaded.meta.hasBackingTrack ? '内置伴奏' : 'alphaTab 合成') : '—';
   const currentTrack = loaded?.tracks.find((entry) => entry.info.index === trackIndex);
   const notes = currentTrack?.notes.length ?? 0;
+  const density = React.useMemo(
+    () => buildNoteDensity(currentTrack?.notes ?? [], totalDuration, 88),
+    [currentTrack, totalDuration],
+  );
+  const firstNoteMs = currentTrack?.notes[0]?.timeMs ?? 0;
 
   return (
     <div
@@ -786,22 +850,189 @@ export function App(): React.ReactElement {
             <small>音游谱面视频工坊</small>
           </div>
         </div>
+
         <div className="tf-topbar-file">
           <span className={`tf-dot ${status.kind}`} />
-          <span>{fileName || '未载入曲谱'}</span>
+          <span className="tf-topbar-filename" title={fileName}>{fileName || '未载入曲谱'}</span>
           {loaded && <em>{formatResolution(settings.video.width, settings.video.height)} · {settings.video.fps}fps</em>}
         </div>
+
+        <div className="tf-topbar-quick" aria-label="画幅、方向与叠加快捷切换">
+          <div className="tf-quick-group" title="切换竖版下落 / 横版传统吉他谱方向">
+            <button
+              type="button"
+              className={settings.layout.orientation === 'vertical' ? 'is-active' : ''}
+              onClick={() => updateLayout({ orientation: 'vertical' })}
+            >
+              竖版
+            </button>
+            <button
+              type="button"
+              className={settings.layout.orientation === 'horizontal' ? 'is-active' : ''}
+              onClick={() => updateLayout({ orientation: 'horizontal' })}
+            >
+              横版
+            </button>
+          </div>
+          <div className="tf-quick-group">
+            {QUICK_ASPECTS.map((aspect) => {
+              const active = settings.video.width === aspect.width && settings.video.height === aspect.height;
+              return (
+                <button
+                  key={aspect.label}
+                  type="button"
+                  className={active ? 'is-active' : ''}
+                  onClick={() => updateVideo({ width: aspect.width, height: aspect.height })}
+                  title={`切换预览与导出画幅为 ${aspect.width}×${aspect.height}`}
+                >
+                  {aspect.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className={`tf-quick-pill ${settings.appearance.backgroundMode === 'black' ? 'is-active' : ''}`}
+            onClick={() => updateAppearance({
+              backgroundMode: settings.appearance.backgroundMode === 'black' ? 'gradient' : 'black',
+            })}
+            title="一键切换纯黑叠加模式（#000 底 + 边缘淡出）"
+          >
+            纯黑叠加
+          </button>
+        </div>
+
         <div className="tf-topbar-actions">
           <button type="button" className="tf-btn is-ghost" onClick={openFilePicker}>{Icons.upload} 打开曲谱</button>
-          <button type="button" className="tf-btn is-ghost" onClick={() => engineRef.current?.loadDemo(DEMO_TEX)}>载入示例</button>
+          <button type="button" className="tf-btn is-ghost" onClick={loadDemoScore}>示例</button>
           <button type="button" className="tf-btn is-primary" onClick={() => setExportOpen(true)} disabled={!loaded}>
             {Icons.download} 导出视频
           </button>
         </div>
       </header>
 
-      <main className="tf-main">
-        <aside className="tf-sidebar">
+      <main className={`tf-main ${sidebarCollapsed ? 'is-theater' : ''}`}>
+        <section className="tf-stage">
+          <div className="tf-stage-top">
+            <div className="tf-stage-chips">
+              <span className={`tf-chip ${phaseLabel === '播放中' ? 'is-live' : phaseLabel === '预备' ? 'is-ready' : ''}`}>
+                <i className="tf-chip-dot" aria-hidden="true" />
+                {phaseLabel}
+              </span>
+              <span className="tf-chip">{audioLabel}</span>
+              <span className="tf-chip">{ready ? '音色就绪' : '音色按需加载'}</span>
+              {settings.layout.perspectiveAxis !== 'off' && (
+                <span className="tf-chip is-accent">
+                  透视 {settings.layout.perspectiveAxis === 'vertical' ? '纵向' : '横向'} {settings.layout.perspectiveAngle}°
+                </span>
+              )}
+              {firstNoteMs > 3000 && (
+                <button
+                  type="button"
+                  className="tf-chip is-action"
+                  onClick={() => seek(Math.max(0, firstNoteMs - 1200))}
+                >
+                  跳到首音 {formatClock(firstNoteMs)}
+                </button>
+              )}
+            </div>
+            <div className="tf-stage-meta">
+              {loaded && <span>{Math.round(loaded.meta.tempo)} BPM</span>}
+              {currentTrack && <span>{currentTrack.info.stringCount} 弦 · {notes.toLocaleString()} 音</span>}
+              <button
+                type="button"
+                className={`tf-icon-btn is-compact ${sidebarCollapsed ? 'is-active' : ''}`}
+                onClick={toggleSidebar}
+                aria-label={sidebarCollapsed ? '展开参数栏' : '收起参数栏'}
+                title={sidebarCollapsed ? '展开右侧参数栏' : '收起右侧参数栏（剧场模式）'}
+              >
+                {Icons.panelRight}
+              </button>
+            </div>
+          </div>
+
+          <div className="tf-stage-body" ref={stageRef}>
+            <div className={`tf-preview-shell ${dragging ? 'is-dragging' : ''}`} style={{ width: fit.width, height: fit.height }}>
+              <canvas
+                ref={canvasRef}
+                className="tf-canvas"
+                style={{ width: fit.width, height: fit.height }}
+                aria-label="音游风格六线谱预览"
+              />
+              <StageOverlay status={status} loaded={loaded} ready={ready} onOpen={openFilePicker} />
+              {dragging && <div className="tf-drop-hint">{Icons.uploadCloud}<strong>松开以载入曲谱</strong><small>GP3 / GP4 / GP5 / GPX / MusicXML / AlphaTex</small></div>}
+            </div>
+          </div>
+
+          <div className="tf-transport">
+            <div className="tf-transport-controls">
+              <button type="button" className="tf-play" onClick={togglePlay} disabled={!loaded} aria-label={playing ? '暂停' : '播放'}>
+                {playing ? Icons.pause : Icons.play}
+              </button>
+              <button type="button" className="tf-icon-btn" onClick={restart} disabled={!loaded} aria-label="从头开始" title="从头开始 (Home)">{Icons.restart}</button>
+              <button type="button" className="tf-icon-btn is-step" onClick={() => stepClock(-1000)} disabled={!loaded} aria-label="后退 1 秒" title="后退 1 秒 (←)">{Icons.stepBack}</button>
+              <button type="button" className="tf-icon-btn is-step" onClick={() => stepClock(1000)} disabled={!loaded} aria-label="前进 1 秒" title="前进 1 秒 (→)">{Icons.stepForward}</button>
+            </div>
+
+            <div className="tf-time">
+              <strong>{formatClock(clock)}</strong>
+              <span>/ {formatClock(totalDuration)}</span>
+            </div>
+
+            <div className="tf-seek">
+              {density.length > 0 && (
+                <div className="tf-density" aria-hidden="true">
+                  {density.map((level, index) => (
+                    <i
+                      key={index}
+                      className={index / density.length <= progress ? 'is-past' : ''}
+                      style={{ height: `${Math.max(12, Math.round(level * 100))}%` }}
+                    />
+                  ))}
+                </div>
+              )}
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, totalDuration)}
+                step={10}
+                value={clamp(clock, 0, totalDuration)}
+                disabled={!loaded}
+                onChange={(event) => seek(Number(event.target.value))}
+                style={{ '--fill': `${progress * 100}%` } as React.CSSProperties}
+                aria-label="播放进度"
+              />
+            </div>
+
+            <div className="tf-volume">
+              <button
+                type="button"
+                className="tf-mute-btn"
+                onClick={toggleMute}
+                aria-label={muted ? '取消静音' : '静音'}
+                title={muted ? '取消静音' : '静音'}
+              >
+                {muted ? Icons.volumeMuted : Icons.volume}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={muted ? 0 : volume}
+                onChange={(event) => changeVolume(Number(event.target.value))}
+                style={{ '--fill': `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
+                aria-label="音量"
+              />
+            </div>
+
+            <div className="tf-transport-hint" title="Space 播放/暂停 · ←/→ 跳转 1 秒 · Home 回到开头 · E 导出">
+              <kbd>Space</kbd> <kbd>←</kbd><kbd>→</kbd> <kbd>E</kbd>
+            </div>
+          </div>
+        </section>
+
+        <aside className={`tf-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`} aria-hidden={sidebarCollapsed}>
           <ScoreCard
             loaded={loaded}
             trackIndex={trackIndex}
@@ -849,7 +1080,14 @@ export function App(): React.ReactElement {
                 onClearBackground={() => updateAppearance({ backgroundImage: null })}
               />
             )}
-            {tab === 'effects' && <EffectsPanel settings={settings} onAppearance={updateAppearance} />}
+            {tab === 'effects' && (
+              <EffectsPanel
+                settings={settings}
+                onAppearance={updateAppearance}
+                onTestEffect={testHitEffect}
+                canTestEffect={!!loaded}
+              />
+            )}
             {tab === 'video' && (
               <VideoPanel
                 settings={settings}
@@ -864,74 +1102,9 @@ export function App(): React.ReactElement {
           </div>
           <footer className="tf-sidebar-foot">
             <span>解析 / 音源 <b>alphaTab</b></span>
-            <span className="tf-credit">本地处理 · 不上传</span>
+            <span className="tf-credit">本地离线处理 · 不上传</span>
           </footer>
         </aside>
-
-        <section className="tf-stage">
-          <div className="tf-stage-top">
-            <div className="tf-stage-chips">
-              <span className={`tf-chip ${phaseLabel === '播放中' ? 'is-live' : ''}`}>{phaseLabel}</span>
-              <span className="tf-chip">{audioLabel}</span>
-              <span className="tf-chip">{ready ? '音色就绪' : '音色按需加载'}</span>
-            </div>
-            <div className="tf-stage-meta">
-              {loaded && <span>{Math.round(loaded.meta.tempo)} BPM</span>}
-              {currentTrack && <span>{currentTrack.info.stringCount} 弦 · {notes.toLocaleString()} 音符</span>}
-            </div>
-          </div>
-
-          <div className="tf-stage-body" ref={stageRef}>
-            <div className={`tf-preview-shell ${dragging ? 'is-dragging' : ''}`} style={{ width: fit.width, height: fit.height }}>
-              <canvas
-                ref={canvasRef}
-                className="tf-canvas"
-                style={{ width: fit.width, height: fit.height }}
-                aria-label="音游风格六线谱预览"
-              />
-              <StageOverlay status={status} loaded={loaded} ready={ready} onOpen={openFilePicker} />
-              {dragging && <div className="tf-drop-hint">{Icons.uploadCloud}<strong>松开以载入曲谱</strong><small>GP3 / GP4 / GP5 / GPX / MusicXML</small></div>}
-            </div>
-          </div>
-
-          <div className="tf-transport">
-            <button type="button" className="tf-play" onClick={togglePlay} disabled={!loaded} aria-label={playing ? '暂停' : '播放'}>
-              {playing ? Icons.pause : Icons.play}
-            </button>
-            <button type="button" className="tf-icon-btn" onClick={restart} disabled={!loaded} aria-label="从头开始" title="从头开始 (Home)">{Icons.restart}</button>
-            <div className="tf-time">
-              <strong>{formatClock(clock)}</strong>
-              <span>/ {formatClock(totalDuration)}</span>
-            </div>
-            <div className="tf-seek">
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, totalDuration)}
-                step={10}
-                value={clamp(clock, 0, totalDuration)}
-                disabled={!loaded}
-                onChange={(event) => seek(Number(event.target.value))}
-                style={{ '--fill': `${progress * 100}%` } as React.CSSProperties}
-                aria-label="播放进度"
-              />
-            </div>
-            <div className="tf-volume">
-              <span aria-hidden="true">VOL</span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={volume}
-                onChange={(event) => changeVolume(Number(event.target.value))}
-                style={{ '--fill': `${volume * 100}%` } as React.CSSProperties}
-                aria-label="音量"
-              />
-            </div>
-            <div className="tf-transport-hint">Space 播放 / ← → 跳转 / Home 重开</div>
-          </div>
-        </section>
       </main>
 
       <ExportDialog

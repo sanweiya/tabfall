@@ -22,6 +22,7 @@ import {
   computeGeometry,
   drawLaneFrame,
   laneNoteColor,
+  noteHitPoint,
   type LaneAssets,
   type LaneFrame,
 } from './render/lane';
@@ -41,7 +42,12 @@ function clamp(value: number, min: number, max: number): number {
 function cloneSettings(settings: ProjectSettings): ProjectSettings {
   return {
     layout: { ...settings.layout },
-    appearance: { ...settings.appearance, stringColors: [...settings.appearance.stringColors] },
+    appearance: {
+      ...settings.appearance,
+      voiceColors: [...(settings.appearance.voiceColors ?? [])],
+      keyColors: [...(settings.appearance.keyColors ?? [])],
+      stringColors: [...(settings.appearance.stringColors ?? [])],
+    },
     video: { ...settings.video },
   };
 }
@@ -106,6 +112,9 @@ export class LaneEngine {
   private volume = 1;
   private lastFrame: LaneFrame | null = null;
   private needsDraw = true;
+  private previewEffectActive = false;
+  private previewEffectMs = 0;
+  private previewEffectString = 0;
 
   constructor(host: HTMLElement, canvas: HTMLCanvasElement, options: EngineOptions) {
     this.host = host;
@@ -371,6 +380,8 @@ export class LaneEngine {
     const token = ++this.backgroundToken;
     if (!dataUrl) {
       this.assets.backgroundImage = null;
+      this.needsDraw = true;
+      this.draw();
       return;
     }
     const image = new Image();
@@ -413,9 +424,10 @@ export class LaneEngine {
     if (this.clockMs >= duration - 1) {
       this.seek(0);
     }
+    this.previewEffectActive = false;
     this.playing = true;
     this.lastWall = performance.now();
-    this.combo = 0;
+    if (this.clockMs <= 0.5) this.combo = 0;
     if (this.clockMs < 0) {
       this.preRoll = true;
       this.preRollFrom = this.clockMs;
@@ -444,6 +456,7 @@ export class LaneEngine {
   }
 
   pause(): void {
+    this.previewEffectActive = false;
     if (this.playing) {
       this.playing = false;
       this.preRoll = false;
@@ -458,8 +471,44 @@ export class LaneEngine {
     this.draw();
   }
 
+  /**
+   * Fire a live sample hit effect on the judgement line (even while paused)
+   * so users can tune effect style, intensity, duration and hit flash instantly.
+   */
+  triggerPreviewEffect(): void {
+    if (!this.loaded || !this.track) return;
+    const geometry = computeGeometry(this.canvas.width, this.canvas.height, this.track, this.settings);
+    const stringCount = Math.max(1, geometry.stringCount);
+    const col = this.previewEffectString % stringCount;
+    this.previewEffectString = (this.previewEffectString + 1) % stringCount;
+    const { x, y } = noteHitPoint(geometry, col + 1);
+    const app = this.settings.appearance;
+    const color = app.noteColorMode === 'uniform'
+      ? app.accent
+      : app.noteColorMode === 'key'
+        ? (app.keyColors[col % Math.max(1, app.keyColors.length)] || app.accent)
+        : (app.voiceColors[col % Math.max(1, app.voiceColors.length)] || app.accent);
+    const born = this.playing
+      ? this.clockMs
+      : (this.previewEffectActive ? this.previewEffectMs : (this.previewEffectMs = Math.max(0, this.clockMs)));
+    if (!this.playing) this.previewEffectActive = true;
+    this.effects.spawn(
+      x,
+      y,
+      color,
+      app.accent2,
+      born,
+      app.hitEffect,
+      Math.max(0.15, app.effectIntensity),
+      app.effectDuration,
+    );
+    this.needsDraw = true;
+    this.draw();
+  }
+
   seek(timeMs: number): void {
     if (!this.loaded) return;
+    this.previewEffectActive = false;
     const target = clamp(Number.isFinite(timeMs) ? timeMs : 0, 0, this.loaded.meta.durationMs);
     this.clockMs = target;
     this.preRoll = false;
@@ -616,11 +665,11 @@ export class LaneEngine {
       this.hitIndex += 1;
       this.combo += 1;
       if (this.clockMs - note.timeMs > 260) continue;
-      const x = geometry.stringXs[clamp(note.string - 1, 0, geometry.stringXs.length - 1)] ?? geometry.cx;
+      const { x, y } = noteHitPoint(geometry, note.string);
       const color = laneNoteColor(note, this.settings.appearance);
       this.effects.spawn(
         x,
-        geometry.hitY,
+        y,
         color,
         this.settings.appearance.accent2,
         note.timeMs,
@@ -661,6 +710,7 @@ export class LaneEngine {
     const scoreTime = clamp(this.clockMs, 0, loaded.meta.durationMs);
     return {
       clockMs: this.clockMs,
+      effectClockMs: !this.playing && this.previewEffectActive ? this.previewEffectMs : this.clockMs,
       visualTick: timeMode ? tickAtTimeUnclamped(loaded.timeline, scoreTime) : visual,
       visualMs: timeMode ? visual : this.clockMs,
       scoreDurationMs: loaded.meta.durationMs,
@@ -701,7 +751,15 @@ export class LaneEngine {
     try {
       if (this.playing) this.advance(dt, now);
       if (this.playing && this.track) this.updateHits(now);
-      if (this.playing || this.effects.size > 0 || this.needsDraw) this.draw(dt);
+      if (!this.playing && this.previewEffectActive) {
+        this.previewEffectMs += dt * 1000;
+        this.effects.update(this.previewEffectMs);
+        if (this.effects.size === 0) {
+          this.previewEffectActive = false;
+          this.needsDraw = true;
+        }
+      }
+      if (this.playing || this.previewEffectActive || this.needsDraw) this.draw(dt);
       this.emitTime();
     } catch (error) {
       // Without this, one bad frame (a malformed setting from localStorage, a

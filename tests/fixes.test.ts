@@ -1,0 +1,168 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as alphaTab from '@coderline/alphatab';
+import { computeExportFrameTime } from '../core/export-video';
+import { parseScore } from '../core/score-data';
+import {
+  computeGeometry,
+  keySignatureLabel,
+  laneNoteColor,
+  mapNotePos,
+  noteHitPoint,
+  visibleBeatGuideTickRange,
+} from '../core/render/lane';
+import { APPEARANCE_PRESETS, DEFAULT_SETTINGS } from '../core/types';
+import { buildNoteDensity } from '../src/storage';
+import type { LaneNote, TrackScore } from '../core/types';
+
+test('export outro advances laneTime smoothly past audioSpanMs without double-subtracting leadInMs', () => {
+  const leadInMs = 2000;
+  const audioSpanMs = 10_000;
+  const scoreAtClock = (clockMs: number) => Math.min(audioSpanMs, Math.max(0, clockMs));
+
+  // Frame 0: start of pre-roll (-2000 ms)
+  const start = computeExportFrameTime(0, 60, leadInMs, audioSpanMs, scoreAtClock);
+  assert.equal(start.clockMs, -2000);
+  assert.equal(start.scoreTime, 0);
+  assert.equal(start.laneTime, -2000);
+
+  // Mid-song: t = 5000 ms (3000 ms into audio)
+  const mid = computeExportFrameTime(300, 60, leadInMs, audioSpanMs, scoreAtClock);
+  assert.equal(mid.clockMs, 3000);
+  assert.equal(mid.scoreTime, 3000);
+  assert.equal(mid.laneTime, 3000);
+
+  // Outro: t = 12500 ms (500 ms into outro, which is < leadInMs!)
+  const outro = computeExportFrameTime(750, 60, leadInMs, audioSpanMs, scoreAtClock);
+  assert.equal(outro.clockMs, 10_500);
+  assert.equal(outro.scoreTime, 10_000);
+  assert.equal(outro.laneTime, 10_500, 'outro must keep scrolling instead of freezing at 10000 ms');
+});
+
+test('beat guide tick range spans from bottom of hit zone to top of canvas', () => {
+  const visualTick = 9800;
+  const hitY = 864;
+  const minY = -120;
+  const maxY = 912;
+  const pxPerTick = 150 / 960;
+
+  const { first, last, step } = visibleBeatGuideTickRange(visualTick, hitY, minY, maxY, pxPerTick);
+  assert.equal(first, 9600, `first tick (${first}) should capture the half-beat below visualTick`);
+  assert.ok(last > visualTick + 5000, `last tick (${last}) should cover the full upper lane`);
+
+  // Verify screen Y for every generated tick lands inside [minY, maxY] and reaches near top.
+  let minSeenY = Infinity;
+  let maxSeenY = -Infinity;
+  for (let tick = first; tick <= last; tick += step) {
+    const y = hitY - (tick - visualTick) * pxPerTick;
+    if (y >= minY && y <= maxY) {
+      if (y < minSeenY) minSeenY = y;
+      if (y > maxSeenY) maxSeenY = y;
+    }
+  }
+  assert.ok(minSeenY < 0, `guides must reach top of frame (minSeenY=${minSeenY})`);
+  assert.ok(maxSeenY > hitY, `guides must reach past hit line (maxSeenY=${maxSeenY})`);
+});
+
+test('every appearance preset explicitly declares backgroundMode', () => {
+  assert.ok(APPEARANCE_PRESETS.length >= 6);
+  for (const preset of APPEARANCE_PRESETS) {
+    assert.ok(
+      preset.patch.backgroundMode === 'gradient' || preset.patch.backgroundMode === 'black',
+      `preset ${preset.id} must declare backgroundMode`,
+    );
+  }
+  const paper = APPEARANCE_PRESETS.find((p) => p.id === 'paper');
+  const pureBlack = APPEARANCE_PRESETS.find((p) => p.id === 'pure-black');
+  assert.equal(paper?.patch.backgroundMode, 'gradient');
+  assert.equal(pureBlack?.patch.backgroundMode, 'black');
+});
+
+test('buildNoteDensity produces normalized buckets across song duration', () => {
+  const sampleNotes: LaneNote[] = [
+    { id: 1, tick: 0, endTick: 240, timeMs: 100, endTimeMs: 300, durationMs: 200, string: 1, fret: 0, text: '0', velocity: 0.8, barIndex: 0, beatIndex: 0, voiceIndex: 0, keySignature: 0, keySignatureType: 0, occurrence: 1, chordSize: 1, tags: [], tieCount: 0 },
+    { id: 2, tick: 240, endTick: 480, timeMs: 200, endTimeMs: 400, durationMs: 200, string: 2, fret: 2, text: '2', velocity: 0.8, barIndex: 0, beatIndex: 1, voiceIndex: 0, keySignature: 0, keySignatureType: 0, occurrence: 1, chordSize: 1, tags: [], tieCount: 0 },
+    { id: 3, tick: 480, endTick: 720, timeMs: 5500, endTimeMs: 5700, durationMs: 200, string: 3, fret: 5, text: '5', velocity: 0.8, barIndex: 1, beatIndex: 0, voiceIndex: 0, keySignature: 0, keySignatureType: 0, occurrence: 1, chordSize: 1, tags: [], tieCount: 0 },
+  ];
+  const density = buildNoteDensity(sampleNotes, 10_000, 10);
+  assert.equal(density.length, 10);
+  assert.equal(density[0], 1, 'densest bucket is normalized to 1');
+  assert.ok(density[5] > 0 && density[5] < 1, 'half-density bucket is strictly between 0 and 1');
+  assert.equal(density[9], 0, 'empty bucket is 0');
+  assert.deepEqual(buildNoteDensity([], 10_000, 10), []);
+});
+
+test('multi-voice GP notes parse voiceIndex and color distinctly in voice mode', () => {
+  const tex = String.raw`\track "Guitar" \staff \voice :4 5.1 7.1 8.1 10.1 | \voice :2 0.6 3.6 |`;
+  const imp = new alphaTab.importer.AlphaTexImporter();
+  imp.initFromString(tex, new alphaTab.Settings());
+  const loaded = parseScore(imp.readScore(), { tex });
+  const notes = loaded.tracks[0].notes;
+  const v0 = notes.find((n) => n.voiceIndex === 0);
+  const v1 = notes.find((n) => n.voiceIndex === 1);
+  assert.ok(v0 && v1, 'both upper voice (0) and lower voice (1) are parsed');
+
+  const voiceApp = { ...DEFAULT_SETTINGS.appearance, noteColorMode: 'voice' as const };
+  assert.notEqual(laneNoteColor(v0!, voiceApp), laneNoteColor(v1!, voiceApp), 'upper and lower voices get distinct colors');
+
+  const uniformApp = { ...DEFAULT_SETTINGS.appearance, noteColorMode: 'uniform' as const };
+  assert.equal(laneNoteColor(v0!, uniformApp), uniformApp.accent);
+  assert.equal(laneNoteColor(v1!, uniformApp), uniformApp.accent);
+});
+
+test('key signature modulations parse per bar and shift note colors in key mode', () => {
+  const tex = String.raw`. \ks C :2 0.6 2.5 | \ks G :2 3.6 5.5 | \ks D :2 2.4 4.3 | \ks Aminor :2 0.5 2.4 |`;
+  const imp = new alphaTab.importer.AlphaTexImporter();
+  imp.initFromString(tex, new alphaTab.Settings());
+  const loaded = parseScore(imp.readScore(), { tex });
+  const notes = loaded.tracks[0].notes;
+  const cNote = notes.find((n) => n.barIndex === 0);
+  const gNote = notes.find((n) => n.barIndex === 1);
+  const dNote = notes.find((n) => n.barIndex === 2);
+  const amNote = notes.find((n) => n.barIndex === 3);
+  assert.ok(cNote && gNote && dNote && amNote);
+  assert.equal(keySignatureLabel(cNote!.keySignature, cNote!.keySignatureType), 'C');
+  assert.equal(keySignatureLabel(gNote!.keySignature, gNote!.keySignatureType), 'G');
+  assert.equal(keySignatureLabel(dNote!.keySignature, dNote!.keySignatureType), 'D');
+  assert.equal(keySignatureLabel(amNote!.keySignature, amNote!.keySignatureType), 'Am');
+
+  const keyApp = { ...DEFAULT_SETTINGS.appearance, noteColorMode: 'key' as const };
+  const colors = [cNote!, gNote!, dNote!, amNote!].map((n) => laneNoteColor(n, keyApp));
+  for (const col of colors) assert.match(col, /^#[0-9a-f]{6}$/i, `valid hex color (${col})`);
+  assert.equal(new Set(colors).size, 4, 'all 4 key signatures map to distinct colors');
+});
+
+test('horizontal orientation mirrors traditional guitar tab (high E on top, scrolling right-to-left)', () => {
+  const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  settings.layout.orientation = 'horizontal';
+  const track: TrackScore = {
+    info: {
+      index: 0, name: 'Guitar', instrument: 'Standard', stringCount: 6,
+      tuning: [64, 59, 55, 50, 45, 40], noteCount: 2, isPercussion: false, isStringed: true,
+    },
+    notes: [],
+  };
+  const geometry = computeGeometry(1920, 1080, track, settings);
+  assert.equal(geometry.orientation, 'horizontal');
+  // alphaTab string 6 (index 5) is High E -> top of traditional tab (smaller Y)
+  assert.ok(geometry.stringYs[5] < geometry.stringYs[0], 'high E sits above low E in horizontal mode');
+  assert.ok(geometry.hitX > 0 && geometry.hitX < 1920 * 0.4, 'stationary judgement line sits on the left');
+
+  const frame = {
+    clockMs: 0, visualTick: 0, visualMs: 0, scoreDurationMs: 10_000,
+    leadInMs: 0, combo: 0, playing: false,
+  };
+  const futureNote: LaneNote = {
+    id: 1, tick: 960, endTick: 1920, timeMs: 500, endTimeMs: 1000, durationMs: 500,
+    string: 6, fret: 5, text: '5', velocity: 0.8, barIndex: 0, beatIndex: 1,
+    voiceIndex: 0, keySignature: 0, keySignatureType: 0, occurrence: 1, chordSize: 1, tags: [], tieCount: 0,
+  };
+  const pos = mapNotePos(futureNote, settings, frame, geometry);
+  assert.ok(pos.x > geometry.hitX, 'future note approaches from the right');
+  assert.ok(pos.endX > pos.x, 'hold tail trails to the right');
+  assert.equal(pos.y, geometry.stringYs[5], 'string 6 lands on top line');
+
+  const hitPt = noteHitPoint(geometry, 6);
+  assert.equal(hitPt.x, geometry.hitX);
+  assert.equal(hitPt.y, geometry.stringYs[5]);
+});

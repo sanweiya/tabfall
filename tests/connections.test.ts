@@ -49,6 +49,7 @@ function linkedNote(id: number, tick: number, targetId: number, targetTick: numb
   return {
     id, tick, endTick: tick + 240, timeMs: tick / 1.92, endTimeMs: (tick + 240) / 1.92,
     durationMs: 125, string, fret: 5, text: '5', velocity: 0.8, barIndex: 0, beatIndex: 0,
+    voiceIndex: 0, keySignature: 0, keySignatureType: 0,
     occurrence: 1, chordSize: 1, tags: ['legato'], tieCount: 0,
     link: { kind: 'legato', targetId, targetTick, targetTimeMs: targetTick / 1.92, targetString: string },
   };

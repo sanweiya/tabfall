@@ -133,6 +133,8 @@ function makeNote(
   startTick: number,
   occurrence: number,
   chordSize: number,
+  keySignature: number,
+  keySignatureType: number,
   endTickLimit: number,
   timeline: ScoreTimeline,
   id: number,
@@ -160,6 +162,9 @@ function makeNote(
     velocity: noteVelocity(note),
     barIndex: Number(beat?.voice?.bar?.index) || 0,
     beatIndex: Number(beat?.index) || 0,
+    voiceIndex: Math.max(0, Number(beat?.voice?.index) || 0),
+    keySignature,
+    keySignatureType,
     occurrence,
     chordSize,
     tags,
@@ -261,6 +266,8 @@ export function parseScore(score: any, options: ParseOptions = {}): LoadedScore 
   for (const masterBar of tickLookup.masterBars ?? []) {
     const barModelIndex = Number(masterBar?.masterBar?.index);
     if (!Number.isFinite(barModelIndex)) continue;
+    const keySignature = Number(masterBar?.masterBar?.keySignature) || 0;
+    const keySignatureType = Number(masterBar?.masterBar?.keySignatureType) || 0;
     const occurrence = (occurrences.get(barModelIndex) ?? 0) + 1;
     occurrences.set(barModelIndex, occurrence);
     const seen = new Set<any>();
@@ -282,7 +289,18 @@ export function parseScore(score: any, options: ParseOptions = {}): LoadedScore 
         if (attacks.length === 0) continue;
         const chordSize = attacks.length;
         for (const note of attacks) {
-          const event = makeNote(note, beat, startTick, occurrence, chordSize, timeline.endTick, timeline, nextId);
+          const event = makeNote(
+            note,
+            beat,
+            startTick,
+            occurrence,
+            chordSize,
+            keySignature,
+            keySignatureType,
+            timeline.endTick,
+            timeline,
+            nextId,
+          );
           if (event) {
             bucket.push(event);
             sourceOf.set(event, note);

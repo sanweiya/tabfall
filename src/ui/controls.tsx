@@ -1,5 +1,15 @@
 import * as React from 'react';
 
+function normalizeHex(raw: string): string | null {
+  const value = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(value)) return value.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(value)) {
+    const [, r, g, b] = value;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return null;
+}
+
 export function Field(props: {
   label?: React.ReactNode;
   hint?: React.ReactNode;
@@ -18,6 +28,34 @@ export function Field(props: {
   );
 }
 
+export function CollapsibleGroup(props: {
+  title: string;
+  badge?: string;
+  action?: React.ReactNode;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}): React.ReactElement {
+  const [open, setOpen] = React.useState(props.defaultOpen ?? true);
+  return (
+    <section className={`tf-group ${open ? 'is-open' : 'is-collapsed'}`}>
+      <div className="tf-group-head">
+        <button
+          type="button"
+          className="tf-group-toggle"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-expanded={open}
+        >
+          <span className={`tf-group-chevron ${open ? 'is-open' : ''}`} aria-hidden="true">{Icons.chevron}</span>
+          <h3>{props.title}</h3>
+          {!open && props.badge && <span className="tf-group-badge">{props.badge}</span>}
+        </button>
+        {props.action && <div className="tf-group-action">{props.action}</div>}
+      </div>
+      {open && <div className="tf-group-body">{props.children}</div>}
+    </section>
+  );
+}
+
 export function Slider(props: {
   label: string;
   value: number;
@@ -25,12 +63,16 @@ export function Slider(props: {
   max: number;
   step?: number;
   unit?: string;
+  defaultValue?: number;
   onChange: (value: number) => void;
   hint?: React.ReactNode;
   disabled?: boolean;
   display?: (value: number) => string;
 }): React.ReactElement {
   const id = React.useId();
+  const reset = () => {
+    if (props.defaultValue !== undefined && !props.disabled) props.onChange(props.defaultValue);
+  };
   return (
     <Field label={props.label} hint={props.hint} htmlFor={id}>
       <div className="tf-slider-row">
@@ -43,10 +85,16 @@ export function Slider(props: {
           step={props.step ?? 1}
           value={props.value}
           disabled={props.disabled}
+          title={props.defaultValue !== undefined ? '双击恢复默认' : undefined}
+          onDoubleClick={reset}
           onChange={(event) => props.onChange(Number(event.target.value))}
           style={{ '--fill': `${Math.max(0, Math.min(100, ((props.value - props.min) / (props.max - props.min || 1)) * 100))}%` } as React.CSSProperties}
         />
-        <span className="tf-value">
+        <span
+          className={`tf-value ${props.defaultValue !== undefined ? 'is-resettable' : ''}`}
+          title={props.defaultValue !== undefined ? '双击恢复默认' : undefined}
+          onDoubleClick={reset}
+        >
           {props.display ? props.display(props.value) : `${Number(props.value.toFixed(2))}${props.unit ?? ''}`}
         </span>
       </div>
@@ -145,6 +193,14 @@ export function ColorField(props: {
   hint?: React.ReactNode;
 }): React.ReactElement {
   const id = React.useId();
+  const safePickerValue = normalizeHex(props.value) ?? '#3ee8ff';
+  const [draft, setDraft] = React.useState(props.value);
+  const focusedRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!focusedRef.current) setDraft(props.value);
+  }, [props.value]);
+
   return (
     <Field label={props.label} hint={props.hint} htmlFor={id}>
       <div className="tf-color-row">
@@ -152,17 +208,34 @@ export function ColorField(props: {
           id={id}
           className="tf-color"
           type="color"
-          value={props.value}
-          onChange={(event) => props.onChange(event.target.value)}
+          value={safePickerValue}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            props.onChange(event.target.value);
+          }}
         />
         <input
           className="tf-input tf-hex"
           type="text"
-          value={props.value}
+          value={draft}
           spellCheck={false}
+          maxLength={7}
+          onFocus={() => { focusedRef.current = true; }}
+          onBlur={() => {
+            focusedRef.current = false;
+            const parsed = normalizeHex(draft);
+            if (parsed) {
+              setDraft(parsed);
+              if (parsed !== props.value.toLowerCase()) props.onChange(parsed);
+            } else {
+              setDraft(props.value);
+            }
+          }}
           onChange={(event) => {
-            const value = event.target.value.trim();
-            if (/^#[0-9a-fA-F]{6}$/.test(value) || /^#[0-9a-fA-F]{3}$/.test(value)) props.onChange(value);
+            const raw = event.target.value;
+            setDraft(raw);
+            const parsed = normalizeHex(raw);
+            if (parsed) props.onChange(parsed);
           }}
         />
       </div>
@@ -266,6 +339,8 @@ export const Icons = {
   play: <Icon path={<path d="M8 5.5v13l10-6.5z" fill="currentColor" stroke="none" />} />,
   pause: <Icon path={<><rect x="7" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none" /><rect x="13.5" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none" /></>} />,
   restart: <Icon path={<><path d="M4 5v5h5" /><path d="M5.5 9A7 7 0 1 1 5 15" /></>} />,
+  stepBack: <Icon path={<><path d="m11 17-5-5 5-5" /><path d="m18 17-5-5 5-5" /></>} />,
+  stepForward: <Icon path={<><path d="m13 17 5-5-5-5" /><path d="m6 17 5-5-5-5" /></>} />,
   upload: <Icon path={<><path d="M12 16V4m0 0L7 9m5-5 5 5" /><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" /></>} />,
   download: <Icon path={<><path d="M12 4v12m0 0 5-5m-5 5-5-5" /><path d="M4 18v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" /></>} />,
   music: <Icon path={<><path d="M9 18V5l10-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="16" cy="16" r="3" /></>} />,
@@ -279,4 +354,7 @@ export const Icons = {
   reset: <Icon path={<><path d="M4 4v6h6" /><path d="M5.5 10A7 7 0 1 1 5 15" /></>} />,
   eye: <Icon path={<><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.6" /></>} />,
   chevron: <Icon path={<path d="m6 9.5 6 6 6-6" />} />,
+  volume: <Icon path={<><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 6a8.5 8.5 0 0 1 0 12" /></>} />,
+  volumeMuted: <Icon path={<><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="m22 9-6 6M16 9l6 6" /></>} />,
+  panelRight: <Icon path={<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></>} />,
 };
