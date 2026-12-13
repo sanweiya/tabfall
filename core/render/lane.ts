@@ -6,6 +6,7 @@
  */
 import type {
   AppearanceSettings,
+  BendPoint,
   LaneNote,
   LaneOrientation,
   LoadedScore,
@@ -475,117 +476,11 @@ function blurredBackground(
   return canvas;
 }
 
-function drawStageAtmosphere(
-  ctx: CanvasRenderingContext2D,
-  geometry: LaneGeometry,
-  appearance: AppearanceSettings,
-  frame: LaneFrame,
-  energy: number,
-  light: boolean,
-): void {
-  const { width, height, cx, cy, hitX, hitY, span, unit, orientation } = geometry;
-  const horizontal = orientation === 'horizontal';
-  const focalX = horizontal ? hitX : cx;
-  const focalY = horizontal ? cy : hitY;
-  const pulse = clamp01(energy);
-
-  ctx.save();
-  // Soft asymmetrical chromatic stage washes add depth without competing with notes.
-  if (!light) {
-    const wash1X = horizontal ? width * 0.72 : cx - width * 0.14;
-    const wash1Y = horizontal ? cy - height * 0.22 : height * 0.18;
-    const upperWash = ctx.createRadialGradient(
-      wash1X, wash1Y, 0,
-      wash1X, wash1Y, Math.max(width, height) * 0.65,
-    );
-    upperWash.addColorStop(0, rgba(appearance.accent, 0.08 + pulse * 0.035));
-    upperWash.addColorStop(1, rgba(appearance.accent, 0));
-    ctx.fillStyle = upperWash;
-    ctx.fillRect(0, 0, width, height);
-
-    const wash2X = horizontal ? hitX + width * 0.18 : cx + width * 0.22;
-    const wash2Y = horizontal ? cy + height * 0.26 : hitY + height * 0.1;
-    const lowerWash = ctx.createRadialGradient(
-      wash2X, wash2Y, 0,
-      wash2X, wash2Y, Math.max(width, height) * 0.58,
-    );
-    lowerWash.addColorStop(0, rgba(appearance.accent2, 0.065 + pulse * 0.03));
-    lowerWash.addColorStop(1, rgba(appearance.accent2, 0));
-    ctx.fillStyle = lowerWash;
-    ctx.fillRect(0, 0, width, height);
-  }
-
-  // Whisper-thin geometric stage rings radiating from the judgement focal point.
-  const arcBase = Math.max(span * 0.72, Math.min(width, height) * 0.28);
-  const ringColor = light ? appearance.accent : appearance.stringColor;
-  ctx.strokeStyle = rgba(ringColor, light ? 0.065 : 0.055 + pulse * 0.025);
-  ctx.lineWidth = Math.max(0.7, unit * 1);
-  const arcStart = horizontal ? -Math.PI * 0.44 : Math.PI * 1.06;
-  const arcEnd = horizontal ? Math.PI * 0.44 : Math.PI * 1.94;
-  for (let i = 0; i < 3; i += 1) {
-    const r = arcBase * (1 + i * 0.48) + pulse * unit * (4 + i * 3);
-    ctx.beginPath();
-    ctx.arc(focalX, focalY, r, arcStart, arcEnd);
-    ctx.stroke();
-  }
-
-  // Subtle diagonal stage light beams fanning into the incoming play area.
-  const beamAlpha = light ? 0.028 : 0.034 + pulse * 0.02;
-  for (const dir of [-1, 1]) {
-    ctx.save();
-    ctx.translate(focalX, focalY);
-    ctx.rotate((horizontal ? Math.PI / 2 : 0) + dir * 0.44);
-    const beamH = Math.max(width, height) * 1.15;
-    const beamW = Math.max(span * 0.55, Math.min(width, height) * 0.22);
-    const beam = ctx.createLinearGradient(0, 0, 0, -beamH);
-    beam.addColorStop(0, rgba(dir < 0 ? appearance.accent : appearance.accent2, beamAlpha));
-    beam.addColorStop(0.55, rgba(dir < 0 ? appearance.accent : appearance.accent2, beamAlpha * 0.3));
-    beam.addColorStop(1, rgba(appearance.accent, 0));
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(-beamW * 0.12, 0);
-    ctx.lineTo(beamW * 0.12, 0);
-    ctx.lineTo(beamW, -beamH);
-    ctx.lineTo(-beamW, -beamH);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Deterministic floating bokeh motes drifting along the note flow direction.
-  const tSec = (Number.isFinite(frame.clockMs) ? frame.clockMs : 0) / 1000;
-  const moteCount = 18;
-  for (let i = 0; i < moteCount; i += 1) {
-    const seed = (i + 1) * 1.61803398875;
-    const speed = 0.018 + (i % 5) * 0.006;
-    const baseAxis = ((seed * 3.17) % 1 + 1) % 1;
-    const flowNorm = ((baseAxis - tSec * speed) % 1 + 1) % 1;
-    const crossNorm = (Math.sin(seed * 19.37) * 0.5 + 0.5);
-    const x = horizontal
-      ? flowNorm * width
-      : crossNorm * width + Math.sin(tSec * 0.7 + seed * 7) * unit * 14;
-    const y = horizontal
-      ? crossNorm * height + Math.sin(tSec * 0.7 + seed * 7) * unit * 14
-      : flowNorm * height;
-    const radius = unit * (1.2 + (i % 4) * 0.9);
-    const fadeEdge = Math.sin(flowNorm * Math.PI);
-    const color = i % 3 === 0 ? appearance.accent2 : appearance.accent;
-    ctx.globalAlpha = fadeEdge * (light ? 0.14 : 0.16 + pulse * 0.08);
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
 function drawBackground(
   ctx: CanvasRenderingContext2D,
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
   assets: LaneAssets,
-  frame: LaneFrame,
-  energy: number,
 ): void {
   const { width, height } = geometry;
   if (appearance.backgroundMode === 'black') {
@@ -627,10 +522,6 @@ function drawBackground(
       ctx.fillStyle = rgba(appearance.backgroundTop, dim * 0.92);
       ctx.fillRect(0, 0, width, height);
     }
-  }
-
-  if (appearance.stageAtmosphere !== false) {
-    drawStageAtmosphere(ctx, geometry, appearance, frame, energy, light);
   }
 
   // Vignette keeps the lane readable and gives the frame depth.
@@ -707,21 +598,18 @@ function drawFrameEdgeFade(ctx: CanvasRenderingContext2D, width: number, height:
   ctx.fillRect(width - border, 0, border, height);
 }
 
-function drawLanePanel(
+function drawLaneGlow(
   ctx: CanvasRenderingContext2D,
   geometry: LaneGeometry,
   appearance: AppearanceSettings,
   perspective = false,
 ): void {
-  const { left, right, top, bottom, gap, height, hitX, hitY, width, stringXs, stringYs, unit, orientation } = geometry;
+  const { left, right, top, bottom, gap, height, hitX, hitY, width, orientation } = geometry;
   const horizontal = orientation === 'horizontal';
   if (appearance.backgroundMode === 'black') {
     drawEdgeSafeLaneGlow(ctx, geometry, appearance);
     return;
   }
-  const pad = gap * (horizontal ? 0.85 : 1.05);
-  const light = isLightBackground(appearance);
-  const panelColor = light ? '#ffffff' : '#03060c';
 
   if (perspective) {
     drawEdgeSafeLaneGlow(ctx, geometry, appearance);
@@ -738,134 +626,206 @@ function drawLanePanel(
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, width, height);
   }
-
-  ctx.save();
-  if (horizontal) {
-    const panelTop = Math.max(-gap, top - pad);
-    const panelBottom = Math.min(height + gap, bottom + pad);
-    const panel = ctx.createLinearGradient(0, 0, width, 0);
-    panel.addColorStop(0, rgba(panelColor, appearance.lanePanel * 0.72));
-    panel.addColorStop(0.45, rgba(panelColor, appearance.lanePanel));
-    panel.addColorStop(1, rgba(panelColor, appearance.lanePanel * 0.32));
-    ctx.fillStyle = panel;
-    ctx.fillRect(0, panelTop, width, panelBottom - panelTop);
-
-    if (appearance.lanePanel > 0.05 && stringYs.length > 1) {
-      const stripeColor = light ? '#6d5738' : '#ffffff';
-      const stripeAlpha = (light ? 0.032 : 0.02) * appearance.lanePanel;
-      ctx.fillStyle = rgba(stripeColor, stripeAlpha);
-      for (let i = 0; i < stringYs.length; i += 2) {
-        const sy = stringYs[i];
-        ctx.fillRect(0, sy - gap * 0.48, width, gap * 0.96);
-      }
-    }
-
-    if (appearance.lanePanel > 0.04) {
-      const rail = ctx.createLinearGradient(0, 0, width, 0);
-      const railColor = light ? '#6a563d' : appearance.accent;
-      rail.addColorStop(0, rgba(railColor, 0));
-      rail.addColorStop(0.2, rgba(railColor, appearance.lanePanel * 0.42));
-      rail.addColorStop(0.8, rgba(railColor, appearance.lanePanel * 0.28));
-      rail.addColorStop(1, rgba(railColor, 0));
-      ctx.strokeStyle = rail;
-      ctx.lineWidth = Math.max(0.8, unit * 1.15);
-      ctx.beginPath();
-      ctx.moveTo(0, panelTop);
-      ctx.lineTo(width, panelTop);
-      ctx.moveTo(0, panelBottom);
-      ctx.lineTo(width, panelBottom);
-      ctx.stroke();
-
-      const inset = Math.max(3, unit * 4.5);
-      ctx.strokeStyle = rgba(light ? '#5c4932' : appearance.stringColor, appearance.lanePanel * 0.18);
-      ctx.lineWidth = Math.max(0.6, unit * 0.75);
-      ctx.beginPath();
-      ctx.moveTo(0, panelTop + inset);
-      ctx.lineTo(width, panelTop + inset);
-      ctx.moveTo(0, panelBottom - inset);
-      ctx.lineTo(width, panelBottom - inset);
-      ctx.stroke();
-
-      const bracketW = gap * 0.56;
-      ctx.strokeStyle = rgba(appearance.hitLineColor || appearance.accent, appearance.lanePanel * 0.55);
-      ctx.lineWidth = Math.max(1, unit * 1.5);
-      ctx.beginPath();
-      ctx.moveTo(hitX - bracketW, panelTop);
-      ctx.lineTo(hitX + bracketW, panelTop);
-      ctx.moveTo(hitX - bracketW, panelBottom);
-      ctx.lineTo(hitX + bracketW, panelBottom);
-      ctx.stroke();
-    }
-    ctx.restore();
-    return;
-  }
-
-  const panelLeft = Math.max(-gap, left - pad);
-  const panelRight = Math.min(width + gap, right + pad);
-  const panel = ctx.createLinearGradient(0, 0, 0, height);
-  panel.addColorStop(0, rgba(panelColor, appearance.lanePanel * 0.28));
-  panel.addColorStop(0.55, rgba(panelColor, appearance.lanePanel));
-  panel.addColorStop(1, rgba(panelColor, appearance.lanePanel * 0.82));
-  ctx.fillStyle = panel;
-  ctx.fillRect(panelLeft, 0, panelRight - panelLeft, height);
-
-  // Alternating whisper-soft lane bands improve sight-reading across 6 strings.
-  if (appearance.lanePanel > 0.05 && stringXs.length > 1) {
-    const stripeColor = light ? '#6d5738' : '#ffffff';
-    const stripeAlpha = (light ? 0.032 : 0.02) * appearance.lanePanel;
-    ctx.fillStyle = rgba(stripeColor, stripeAlpha);
-    for (let i = 0; i < stringXs.length; i += 2) {
-      const sx = stringXs[i];
-      ctx.fillRect(sx - gap * 0.48, 0, gap * 0.96, height);
-    }
-  }
-
-  // Architectural double side rails frame the fretway cleanly.
-  if (appearance.lanePanel > 0.04) {
-    const rail = ctx.createLinearGradient(0, 0, 0, height);
-    const railColor = light ? '#6a563d' : appearance.accent;
-    rail.addColorStop(0, rgba(railColor, 0));
-    rail.addColorStop(0.22, rgba(railColor, appearance.lanePanel * 0.28));
-    rail.addColorStop(0.8, rgba(railColor, appearance.lanePanel * 0.42));
-    rail.addColorStop(1, rgba(railColor, 0));
-    ctx.strokeStyle = rail;
-    ctx.lineWidth = Math.max(0.8, unit * 1.15);
-    ctx.beginPath();
-    ctx.moveTo(panelLeft, 0);
-    ctx.lineTo(panelLeft, height);
-    ctx.moveTo(panelRight, 0);
-    ctx.lineTo(panelRight, height);
-    ctx.stroke();
-
-    // Inner secondary hairline rail + calibrated judgement-zone anchor ticks.
-    const inset = Math.max(3, unit * 4.5);
-    ctx.strokeStyle = rgba(light ? '#5c4932' : appearance.stringColor, appearance.lanePanel * 0.18);
-    ctx.lineWidth = Math.max(0.6, unit * 0.75);
-    ctx.beginPath();
-    ctx.moveTo(panelLeft + inset, 0);
-    ctx.lineTo(panelLeft + inset, height);
-    ctx.moveTo(panelRight - inset, 0);
-    ctx.lineTo(panelRight - inset, height);
-    ctx.stroke();
-
-    // Crisp side calibration brackets flanking the hit zone.
-    const bracketH = gap * 0.52;
-    ctx.strokeStyle = rgba(appearance.hitLineColor || appearance.accent, appearance.lanePanel * 0.55);
-    ctx.lineWidth = Math.max(1, unit * 1.5);
-    ctx.beginPath();
-    ctx.moveTo(panelLeft, hitY - bracketH);
-    ctx.lineTo(panelLeft, hitY + bracketH);
-    ctx.moveTo(panelRight, hitY - bracketH);
-    ctx.lineTo(panelRight, hitY + bracketH);
-    ctx.stroke();
-  }
-
-  ctx.restore();
 }
 
 interface StringApproach {
   proximity: number;
   color: string;
+}
+
+interface ActiveStringBend {
+  note: LaneNote;
+  /** Signed pixel deflection at the judgement line (including subtle tension shimmer). */
+  offsetPx: number;
+  /** Unshimmered pixel deflection aligned with the bend ribbon crossing. */
+  anchorOffsetPx: number;
+  /** Live bend amount in quarter-tones (can briefly oscillate around 0 during spring-back). */
+  liveValue: number;
+  /** Peak bend amount of this note in quarter-tones. */
+  maxValue: number;
+  /** 0..1 normalized tension strength for glow and sparks. */
+  tension: number;
+  /** True while sounding; false during elastic release spring-back. */
+  active: boolean;
+  color: string;
+}
+
+const BEND_RELEASE_MS = 240;
+
+/**
+ * Sample a normalized guitar bend pitch curve at progress u in [0, 1].
+ * Rising and falling segments use a smoothstep blend so the pitch sweeps
+ * organically like a finger pushing a guitar string without overshooting.
+ */
+export function sampleBendValue(points: BendPoint[], u: number): number {
+  if (!points.length) return 0;
+  if (points.length === 1) return points[0].value;
+  const t = clamp01(u);
+  if (t <= points[0].t) return points[0].value;
+  const last = points[points.length - 1];
+  if (t >= last.t) return last.value;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (t <= b.t) {
+      const span = b.t - a.t;
+      if (span <= 1e-6) return b.value;
+      const local = clamp01((t - a.t) / span);
+      if (Math.abs(b.value - a.value) < 1e-4) return a.value;
+      const smooth = local * local * (3 - 2 * local);
+      const eased = local * 0.25 + smooth * 0.75;
+      return a.value + (b.value - a.value) * eased;
+    }
+  }
+  return last.value;
+}
+
+/** Format a bend height (in quarter-tones) as standard guitar tab notation. */
+export function formatBendLabel(quarterTones: number): string {
+  const q = Math.round(Math.max(0, quarterTones));
+  if (q <= 0) return '';
+  if (q === 1) return '¼';
+  if (q === 2) return '½';
+  if (q === 3) return '¾';
+  if (q === 4) return 'Full';
+  const whole = Math.floor(q / 4);
+  const rem = q % 4;
+  if (rem === 0) return String(whole);
+  const frac = rem === 1 ? '¼' : rem === 2 ? '½' : '¾';
+  return `${whole}${frac}`;
+}
+
+function bendDirection(geometry: LaneGeometry, appearance: AppearanceSettings): number {
+  // Horizontal tab always bends upward (-Y = higher pitch); vertical lanes bend toward higher-pitch strings.
+  if (geometry.orientation === 'horizontal') return -1;
+  return appearance.stringOrder === 'high-left' ? -1 : 1;
+}
+
+/** Signed perpendicular pixel deflection for a bend value in quarter-tones. */
+export function bendDeflectionPx(
+  quarterTones: number,
+  geometry: LaneGeometry,
+  appearance: AppearanceSettings,
+): number {
+  const absVal = Math.abs(quarterTones);
+  if (absVal <= 0.005) return 0;
+  const sign = quarterTones < 0 ? -1 : 1;
+  const steps = absVal / 4;
+  const mag = geometry.gap * Math.min(1.18, 0.68 * Math.pow(steps, 0.74));
+  return sign * bendDirection(geometry, appearance) * mag;
+}
+
+function collectActiveBends(
+  notes: LaneNote[],
+  bounds: ScanBounds,
+  settings: ProjectSettings,
+  appearance: AppearanceSettings,
+  frame: LaneFrame,
+  geometry: LaneGeometry,
+): Array<ActiveStringBend | null> {
+  const result: Array<ActiveStringBend | null> = new Array(geometry.stringCount).fill(null);
+  if (!appearance.showBendEffects || notes.length === 0) return result;
+  const horizontal = geometry.orientation === 'horizontal';
+  const from = searchNotes(notes, 'timeMs', frame.clockMs - bounds.noteSpanMs - BEND_RELEASE_MS - 20, false);
+  const to = searchNotes(notes, 'timeMs', frame.clockMs + 15, true);
+
+  for (let i = from; i < to; i += 1) {
+    const note = notes[i];
+    const pts = note.bendPoints;
+    if (!pts || pts.length < 2) continue;
+    const col = clamp(note.string - 1, 0, geometry.stringCount - 1);
+    const maxValue = pts.reduce((acc, p) => Math.max(acc, p.value), 0);
+    if (maxValue <= 0.05) continue;
+
+    if (frame.clockMs >= note.timeMs - 1 && frame.clockMs <= note.endTimeMs + 12) {
+      // Align live bend progress with the exact ribbon intersection at the judgement line.
+      const pos = mapNotePos(note, settings, frame, geometry);
+      let u: number;
+      if (horizontal) {
+        const span = pos.endX - pos.x;
+        u = span > 1 && pos.x <= geometry.hitX && pos.endX >= geometry.hitX
+          ? clamp01((geometry.hitX - pos.x) / span)
+          : (note.durationMs > 1 ? clamp01((frame.clockMs - note.timeMs) / note.durationMs) : 1);
+      } else {
+        const span = pos.y - pos.endY;
+        u = span > 1 && pos.y >= geometry.hitY && pos.endY <= geometry.hitY
+          ? clamp01((pos.y - geometry.hitY) / span)
+          : (note.durationMs > 1 ? clamp01((frame.clockMs - note.timeMs) / note.durationMs) : 1);
+      }
+      const liveValue = sampleBendValue(pts, u);
+      const tension = clamp01(liveValue / 4.5);
+      const anchorOffsetPx = bendDeflectionPx(liveValue, geometry, appearance);
+      const shimmer = liveValue > 0.25
+        ? Math.sin(frame.clockMs * 0.062 + col * 1.9 + note.id * 0.7) * clamp01(liveValue / 4) * geometry.unit * 1.9
+        : 0;
+      result[col] = {
+        note,
+        offsetPx: anchorOffsetPx + shimmer,
+        anchorOffsetPx,
+        liveValue,
+        maxValue,
+        tension,
+        active: true,
+        color: laneNoteColor(note, appearance),
+      };
+    } else if (frame.clockMs > note.endTimeMs + 12 && frame.clockMs <= note.endTimeMs + BEND_RELEASE_MS) {
+      if (result[col]?.active) continue;
+      const endVal = pts[pts.length - 1]?.value ?? 0;
+      if (endVal <= 0.2) continue;
+      const dt = clamp01((frame.clockMs - note.endTimeMs) / BEND_RELEASE_MS);
+      const decay = Math.exp(-5.2 * dt);
+      const osc = Math.cos(dt * Math.PI * 3.5);
+      const liveValue = endVal * decay * osc;
+      const anchorOffsetPx = bendDeflectionPx(liveValue, geometry, appearance);
+      result[col] = {
+        note,
+        offsetPx: anchorOffsetPx,
+        anchorOffsetPx,
+        liveValue,
+        maxValue,
+        tension: clamp01(Math.abs(liveValue) / 4.5) * (1 - dt),
+        active: false,
+        color: laneNoteColor(note, appearance),
+      };
+    }
+  }
+  return result;
+}
+
+function traceBentStringHorizontal(
+  ctx: CanvasRenderingContext2D,
+  baseY: number,
+  hitX: number,
+  width: number,
+  offsetY: number,
+): void {
+  const tipY = baseY + offsetY;
+  ctx.beginPath();
+  ctx.moveTo(0, baseY);
+  ctx.bezierCurveTo(hitX * 0.22, baseY, hitX * 0.72, tipY, hitX, tipY);
+  ctx.bezierCurveTo(
+    hitX + (width - hitX) * 0.18, tipY,
+    hitX + (width - hitX) * 0.56, baseY,
+    width, baseY,
+  );
+}
+
+function traceBentStringVertical(
+  ctx: CanvasRenderingContext2D,
+  baseX: number,
+  hitY: number,
+  height: number,
+  offsetX: number,
+): void {
+  const tipX = baseX + offsetX;
+  ctx.beginPath();
+  ctx.moveTo(baseX, 0);
+  ctx.bezierCurveTo(baseX, hitY * 0.44, tipX, hitY * 0.8, tipX, hitY);
+  ctx.bezierCurveTo(
+    tipX, hitY + (height - hitY) * 0.28,
+    baseX, hitY + (height - hitY) * 0.86,
+    baseX, height,
+  );
 }
 
 function drawStringLines(
@@ -875,6 +835,7 @@ function drawStringLines(
   effects: HitEffects,
   effectClockMs: number,
   approaches: Array<StringApproach | null>,
+  activeBends: Array<ActiveStringBend | null>,
 ): void {
   const { stringXs, stringYs, width, height, hitX, hitY, gap, unit, orientation } = geometry;
   const horizontal = orientation === 'horizontal';
@@ -889,10 +850,61 @@ function drawStringLines(
     stroke.addColorStop(0.18, rgba(appearance.stringColor, appearance.stringOpacity));
     stroke.addColorStop(0.82, rgba(appearance.stringColor, appearance.stringOpacity));
     stroke.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.34));
-    ctx.strokeStyle = stroke;
     for (let i = 0; i < count; i += 1) {
       const y = stringYs[i];
       const gauge = count > 1 ? 1.18 - (i / (count - 1)) * 0.32 : 1;
+      const bend = activeBends[i];
+
+      if (bend && Math.abs(bend.offsetPx) > 0.6) {
+        const hotColor = mixHex(bend.color, '#ffffff', 0.35 + 0.3 * bend.tension);
+        const sparkGold = '#ffd166';
+        // Subtle resting axis ghost so the eye reads how far the string is stretched.
+        ctx.strokeStyle = rgba(appearance.stringColor, appearance.stringOpacity * 0.22);
+        ctx.lineWidth = Math.max(0.6, baseWidth * gauge * 0.75);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+
+        // Harmonic standing-wave ghost wires vibrating beside the bent string.
+        if (bend.tension > 0.08) {
+          const vib = Math.max(1.2, unit * 2.5 * bend.tension);
+          ctx.strokeStyle = rgba(sparkGold, 0.26 * bend.tension);
+          ctx.lineWidth = Math.max(0.7, baseWidth * 0.85);
+          traceBentStringHorizontal(ctx, y, hitX, width, bend.offsetPx - vib);
+          ctx.stroke();
+          traceBentStringHorizontal(ctx, y, hitX, width, bend.offsetPx + vib);
+          ctx.stroke();
+        }
+
+        // Luminous tension aura along the physically bent string.
+        const auraGrad = ctx.createLinearGradient(0, 0, width, 0);
+        const hitStop = clamp(hitX / Math.max(1, width), 0.05, 0.95);
+        auraGrad.addColorStop(0, rgba(bend.color, 0));
+        auraGrad.addColorStop(Math.max(0, hitStop - 0.12), rgba(bend.color, 0.3 * (0.35 + bend.tension)));
+        auraGrad.addColorStop(hitStop, rgba(sparkGold, 0.52 * (0.4 + bend.tension)));
+        auraGrad.addColorStop(Math.min(1, hitStop + 0.35), rgba(bend.color, 0.24 * (0.35 + bend.tension)));
+        auraGrad.addColorStop(1, rgba(bend.color, 0));
+        ctx.strokeStyle = auraGrad;
+        ctx.lineWidth = Math.max(2.6, baseWidth * (3.6 + bend.tension * 3.4));
+        traceBentStringHorizontal(ctx, y, hitX, width, bend.offsetPx);
+        ctx.stroke();
+
+        // Crisp taut bent string core.
+        const coreGrad = ctx.createLinearGradient(0, 0, width, 0);
+        coreGrad.addColorStop(0, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.2));
+        coreGrad.addColorStop(Math.max(0, hitStop - 0.1), rgba(bend.color, 0.72 + bend.tension * 0.25));
+        coreGrad.addColorStop(hitStop, rgba('#ffffff', 0.82 + bend.tension * 0.18));
+        coreGrad.addColorStop(Math.min(1, hitStop + 0.38), rgba(hotColor, 0.62 + bend.tension * 0.26));
+        coreGrad.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.34));
+        ctx.strokeStyle = coreGrad;
+        ctx.lineWidth = Math.max(1.1, baseWidth * gauge * (1.25 + bend.tension * 0.45));
+        traceBentStringHorizontal(ctx, y, hitX, width, bend.offsetPx);
+        ctx.stroke();
+        continue;
+      }
+
+      ctx.strokeStyle = stroke;
       ctx.lineWidth = Math.max(0.75, baseWidth * gauge);
       ctx.beginPath();
       ctx.moveTo(0, y);
@@ -947,11 +959,62 @@ function drawStringLines(
   stroke.addColorStop(0.2, rgba(appearance.stringColor, appearance.stringOpacity));
   stroke.addColorStop(0.8, rgba(appearance.stringColor, appearance.stringOpacity));
   stroke.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.16));
-  ctx.strokeStyle = stroke;
   for (let i = 0; i < count; i += 1) {
     const x = stringXs[i];
     // Gently taper string gauge from lowest (thickest) to highest (thinnest).
     const gauge = count > 1 ? 1.18 - (i / (count - 1)) * 0.32 : 1;
+    const bend = activeBends[i];
+
+    if (bend && Math.abs(bend.offsetPx) > 0.6) {
+      const hotColor = mixHex(bend.color, '#ffffff', 0.35 + 0.3 * bend.tension);
+      const sparkGold = '#ffd166';
+      // Faint resting axis ghost.
+      ctx.strokeStyle = rgba(appearance.stringColor, appearance.stringOpacity * 0.22);
+      ctx.lineWidth = Math.max(0.6, baseWidth * gauge * 0.75);
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+      ctx.stroke();
+
+      // Harmonic standing-wave ghost wires vibrating around the bent string.
+      if (bend.tension > 0.08) {
+        const vib = Math.max(1.2, unit * 2.5 * bend.tension);
+        ctx.strokeStyle = rgba(sparkGold, 0.26 * bend.tension);
+        ctx.lineWidth = Math.max(0.7, baseWidth * 0.85);
+        traceBentStringVertical(ctx, x, hitY, height, bend.offsetPx - vib);
+        ctx.stroke();
+        traceBentStringVertical(ctx, x, hitY, height, bend.offsetPx + vib);
+        ctx.stroke();
+      }
+
+      // Luminous tension aura along the physically bent string.
+      const auraGrad = ctx.createLinearGradient(0, 0, 0, height);
+      const hitStop = clamp(hitY / Math.max(1, height), 0.05, 0.95);
+      auraGrad.addColorStop(0, rgba(bend.color, 0));
+      auraGrad.addColorStop(Math.max(0, hitStop - 0.38), rgba(bend.color, 0.24 * (0.35 + bend.tension)));
+      auraGrad.addColorStop(hitStop, rgba(sparkGold, 0.52 * (0.4 + bend.tension)));
+      auraGrad.addColorStop(Math.min(1, hitStop + 0.14), rgba(bend.color, 0.28 * (0.35 + bend.tension)));
+      auraGrad.addColorStop(1, rgba(bend.color, 0));
+      ctx.strokeStyle = auraGrad;
+      ctx.lineWidth = Math.max(2.6, baseWidth * (3.6 + bend.tension * 3.4));
+      traceBentStringVertical(ctx, x, hitY, height, bend.offsetPx);
+      ctx.stroke();
+
+      // Crisp taut bent string core.
+      const coreGrad = ctx.createLinearGradient(0, 0, 0, height);
+      coreGrad.addColorStop(0, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.34));
+      coreGrad.addColorStop(Math.max(0, hitStop - 0.4), rgba(hotColor, 0.62 + bend.tension * 0.26));
+      coreGrad.addColorStop(hitStop, rgba('#ffffff', 0.82 + bend.tension * 0.18));
+      coreGrad.addColorStop(Math.min(1, hitStop + 0.12), rgba(bend.color, 0.7 + bend.tension * 0.25));
+      coreGrad.addColorStop(1, rgba(appearance.stringColor, softEnds ? 0 : appearance.stringOpacity * 0.16));
+      ctx.strokeStyle = coreGrad;
+      ctx.lineWidth = Math.max(1.1, baseWidth * gauge * (1.25 + bend.tension * 0.45));
+      traceBentStringVertical(ctx, x, hitY, height, bend.offsetPx);
+      ctx.stroke();
+      continue;
+    }
+
+    ctx.strokeStyle = stroke;
     ctx.lineWidth = Math.max(0.75, baseWidth * gauge);
     ctx.beginPath();
     ctx.moveTo(x, 0);
@@ -1650,6 +1713,193 @@ function drawChordBridges(
   ctx.restore();
 }
 
+function drawBendTail(
+  ctx: CanvasRenderingContext2D,
+  geometry: LaneGeometry,
+  appearance: AppearanceSettings,
+  note: LaneNote,
+  visible: VisibleNote,
+  color: string,
+  frame: LaneFrame,
+  isLight: boolean,
+): void {
+  const bendPoints = note.bendPoints;
+  if (!bendPoints || bendPoints.length < 2) return;
+  const horizontal = geometry.orientation === 'horizontal';
+  const span = horizontal ? visible.endX - visible.x : visible.y - visible.endY;
+  if (span < geometry.unit * 4) return;
+
+  const activeHold = visible.hit && frame.clockMs <= note.endTimeMs + 20;
+  const baseAlpha = clamp01(Math.max(appearance.tailOpacity, 0.56)) * (activeHold ? 1.18 : (visible.hit ? 0.48 : 1));
+  const steps = clamp(Math.ceil(span / Math.max(4, geometry.unit * 9)), 14, 44);
+  const samples: Array<{ x: number; y: number; val: number; dist: number }> = [];
+  let maxVal = 0;
+  let peakIndex = 0;
+  let totalDist = 0;
+
+  for (let s = 0; s <= steps; s += 1) {
+    const u = s / steps;
+    const val = sampleBendValue(bendPoints, u);
+    const offset = bendDeflectionPx(val, geometry, appearance);
+    const x = horizontal ? visible.x + u * span : visible.x + offset;
+    const y = horizontal ? visible.y + offset : visible.y - u * span;
+    if (s > 0) {
+      totalDist += Math.hypot(x - samples[s - 1].x, y - samples[s - 1].y);
+    }
+    samples.push({ x, y, val, dist: totalDist });
+    if (val > maxVal + 0.02) {
+      maxVal = val;
+      peakIndex = s;
+    }
+  }
+  if (maxVal <= 0.05 || samples.length < 2) return;
+
+  // Keep chromatic saturation high: transition from note color through luminous white-tint to vivid gold accent.
+  const brightColor = mixHex(color, '#ffffff', isLight ? 0.12 : 0.42);
+  const accentGold = isLight ? mixHex(color, '#c86a1e', 0.45) : '#ffd166';
+  const thickness = Math.max(
+    4,
+    (horizontal ? geometry.noteH : geometry.noteW) * Math.max(0.32, appearance.tailWidth * 0.54),
+  );
+  const startPt = samples[0];
+  const endPt = samples[samples.length - 1];
+  const traceCurve = () => {
+    ctx.beginPath();
+    ctx.moveTo(samples[0].x, samples[0].y);
+    for (let i = 1; i < samples.length; i += 1) {
+      ctx.lineTo(samples[i].x, samples[i].y);
+    }
+  };
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Pre-bend lead-in bracket: connects the resting note head to an initially raised pitch.
+  if (startPt.val > 0.25) {
+    const preGrad = ctx.createLinearGradient(visible.x, visible.y, startPt.x, startPt.y);
+    preGrad.addColorStop(0, rgba(color, Math.min(0.9, baseAlpha * 0.75)));
+    preGrad.addColorStop(1, rgba(accentGold, Math.min(0.95, baseAlpha * 0.95)));
+    ctx.strokeStyle = preGrad;
+    ctx.lineWidth = Math.max(2, thickness * 0.45);
+    ctx.setLineDash([geometry.unit * 5, geometry.unit * 3.5]);
+    ctx.beginPath();
+    ctx.moveTo(visible.x, visible.y);
+    ctx.lineTo(startPt.x, startPt.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 1. Wide luminous tension aura.
+  const auraGrad = ctx.createLinearGradient(startPt.x, startPt.y, endPt.x, endPt.y);
+  auraGrad.addColorStop(0, rgba(color, Math.min(0.46, baseAlpha * (activeHold ? 0.42 : 0.26))));
+  auraGrad.addColorStop(0.6, rgba(color, Math.min(0.52, baseAlpha * (activeHold ? 0.46 : 0.3))));
+  auraGrad.addColorStop(1, rgba(accentGold, Math.min(0.42, baseAlpha * (activeHold ? 0.4 : 0.24))));
+  ctx.strokeStyle = auraGrad;
+  ctx.lineWidth = thickness * (activeHold ? 2.45 : 1.95);
+  traceCurve();
+  ctx.stroke();
+
+  // 2. Sculpted pitch-bend ribbon body (vivid note color -> bright incandescent crest -> warm gold tip).
+  const bodyGrad = ctx.createLinearGradient(startPt.x, startPt.y, endPt.x, endPt.y);
+  bodyGrad.addColorStop(0, rgba(color, Math.min(0.96, baseAlpha * 0.92)));
+  bodyGrad.addColorStop(0.58, rgba(brightColor, Math.min(0.96, baseAlpha * 0.94)));
+  bodyGrad.addColorStop(1, rgba(accentGold, Math.min(0.95, baseAlpha * 0.88)));
+  ctx.strokeStyle = bodyGrad;
+  ctx.lineWidth = thickness;
+  traceCurve();
+  ctx.stroke();
+
+  // 3. Incandescent inner filament running down the curve spine.
+  const coreGrad = ctx.createLinearGradient(startPt.x, startPt.y, endPt.x, endPt.y);
+  coreGrad.addColorStop(0, rgba('#ffffff', Math.min(0.92, baseAlpha * (activeHold ? 0.92 : 0.72))));
+  coreGrad.addColorStop(0.7, rgba('#ffffff', Math.min(0.96, baseAlpha * (activeHold ? 0.96 : 0.82))));
+  coreGrad.addColorStop(1, rgba('#fff3cc', Math.min(0.78, baseAlpha * 0.55)));
+  ctx.strokeStyle = coreGrad;
+  ctx.lineWidth = Math.max(1.3, thickness * (activeHold ? 0.3 : 0.22));
+  traceCurve();
+  ctx.stroke();
+
+  // 4. Flowing directional tension chevrons along the curved ribbon.
+  const chevronSpacing = Math.max(geometry.unit * 26, geometry.gap * 0.42);
+  if (totalDist > chevronSpacing * 0.8) {
+    const flowSpeed = activeHold ? 0.068 : 0.024;
+    const phase = ((frame.clockMs * flowSpeed) % chevronSpacing + chevronSpacing) % chevronSpacing;
+    const chevSize = Math.max(3.2, thickness * 0.52);
+    ctx.strokeStyle = rgba('#ffffff', Math.min(0.9, baseAlpha * (activeHold ? 0.88 : 0.68)));
+    ctx.lineWidth = Math.max(1.1, geometry.unit * 1.5);
+    let targetDist = phase + chevronSpacing * 0.45;
+    for (let i = 1; i < samples.length && targetDist < totalDist - chevSize * 1.5; i += 1) {
+      const a = samples[i - 1];
+      const b = samples[i];
+      while (targetDist <= b.dist && targetDist < totalDist - chevSize * 1.5) {
+        const segLen = Math.max(1e-4, b.dist - a.dist);
+        const f = clamp01((targetDist - a.dist) / segLen);
+        const cx = a.x + (b.x - a.x) * f;
+        const cy = a.y + (b.y - a.y) * f;
+        const angle = Math.atan2(b.y - a.y, b.x - a.x);
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const tipX = cx + cosA * chevSize * 0.45;
+        const tipY = cy + sinA * chevSize * 0.45;
+        const backX = cx - cosA * chevSize * 0.55;
+        const backY = cy - sinA * chevSize * 0.55;
+        const perpX = -sinA * chevSize * 0.65;
+        const perpY = cosA * chevSize * 0.65;
+        ctx.beginPath();
+        ctx.moveTo(backX + perpX, backY + perpY);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(backX - perpX, backY - perpY);
+        ctx.stroke();
+        targetDist += chevronSpacing;
+      }
+    }
+  }
+
+  // 5. Sleek pointed arrowhead at the bend termination.
+  const prevPt = samples[samples.length - 2];
+  const endAngle = Math.atan2(endPt.y - prevPt.y, endPt.x - prevPt.x);
+  const arrowLen = Math.max(6, thickness * 1.05);
+  ctx.fillStyle = rgba(mixHex(accentGold, '#ffffff', 0.35), Math.min(0.96, baseAlpha * 0.96));
+  ctx.beginPath();
+  ctx.moveTo(endPt.x + Math.cos(endAngle) * arrowLen * 0.5, endPt.y + Math.sin(endAngle) * arrowLen * 0.5);
+  ctx.lineTo(endPt.x - Math.cos(endAngle - 0.55) * arrowLen, endPt.y - Math.sin(endAngle - 0.55) * arrowLen);
+  ctx.lineTo(endPt.x - Math.cos(endAngle) * arrowLen * 0.35, endPt.y - Math.sin(endAngle) * arrowLen * 0.35);
+  ctx.lineTo(endPt.x - Math.cos(endAngle + 0.55) * arrowLen, endPt.y - Math.sin(endAngle + 0.55) * arrowLen);
+  ctx.closePath();
+  ctx.fill();
+
+  // 6. Crisp pitch height badge near the curve apex while approaching (hands off cleanly to active pill on hit).
+  const peak = samples[peakIndex];
+  const peakVisible = !activeHold && (horizontal ? peak.x > geometry.hitX + geometry.unit * 12 : peak.y < geometry.hitY - geometry.unit * 12);
+  const label = formatBendLabel(maxVal);
+  if (label && peakVisible) {
+    const dir = bendDirection(geometry, appearance);
+    const badgeSize = Math.max(9, geometry.unit * 11.5);
+    ctx.font = `800 ${badgeSize.toFixed(1)}px ${fontStack(appearance.noteFont, 'sans-serif')}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textW = ctx.measureText(label).width;
+    const padX = badgeSize * 0.45;
+    const pillW = Math.max(badgeSize * 1.5, textW + padX * 2);
+    const pillH = badgeSize * 1.38;
+    const bx = horizontal ? peak.x : peak.x + dir * (thickness * 0.75 + pillW * 0.52);
+    const by = horizontal ? peak.y + dir * (thickness * 0.75 + pillH * 0.58) : peak.y;
+    const clampedBx = clamp(bx, pillW * 0.55 + geometry.unit * 4, geometry.width - pillW * 0.55 - geometry.unit * 4);
+    const clampedBy = clamp(by, pillH * 0.55 + geometry.unit * 4, geometry.height - pillH * 0.55 - geometry.unit * 4);
+    roundRectPath(ctx, clampedBx - pillW / 2, clampedBy - pillH / 2, pillW, pillH, pillH * 0.44);
+    ctx.fillStyle = isLight ? 'rgba(244, 239, 230, 0.88)' : 'rgba(6, 11, 20, 0.8)';
+    ctx.fill();
+    ctx.strokeStyle = rgba(accentGold, 0.78);
+    ctx.lineWidth = Math.max(0.8, geometry.unit * 1.15);
+    ctx.stroke();
+    ctx.fillStyle = isLight ? mixHex(color, '#241b10', 0.35) : '#fff1c7';
+    ctx.fillText(label, clampedBx, clampedBy + geometry.unit * 0.4);
+  }
+
+  ctx.restore();
+}
+
 function drawTail(
   ctx: CanvasRenderingContext2D,
   geometry: LaneGeometry,
@@ -1658,7 +1908,12 @@ function drawTail(
   visible: VisibleNote,
   color: string,
   frame: LaneFrame,
+  isLight: boolean,
 ): void {
+  if (appearance.showBendEffects && note.bendPoints && note.bendPoints.length >= 2) {
+    drawBendTail(ctx, geometry, appearance, note, visible, color, frame, isLight);
+    return;
+  }
   if (appearance.tailMode === 'off') return;
   const isLong = note.tieCount > 0 || note.endTick - note.tick >= TICKS_PER_QUARTER;
   if (appearance.tailMode === 'long' && !isLong) return;
@@ -1992,6 +2247,35 @@ function drawNoteHead(
     }
     ctx.stroke();
   }
+
+  // Sleek directional bend wing hugging the bend-side edge of the note head.
+  if (appearance.showBendEffects && note.bendPoints && note.bendPoints.length >= 2 && shape !== 'text') {
+    const dir = bendDirection(geometry, appearance);
+    const wingColor = isLight ? mixHex(color, '#c86a1e', 0.45) : '#ffd166';
+    ctx.strokeStyle = rgba(wingColor, 0.92);
+    ctx.lineWidth = Math.max(1.5, geometry.unit * 2.1);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (horizontal) {
+      const wingY = visible.y + dir * (h * 0.58 + geometry.unit * 2.5);
+      const wingW = w * 0.3;
+      const tipY = wingY + dir * geometry.unit * 5.2;
+      ctx.beginPath();
+      ctx.moveTo(visible.x - wingW, wingY);
+      ctx.lineTo(visible.x, tipY);
+      ctx.lineTo(visible.x + wingW, wingY);
+      ctx.stroke();
+    } else {
+      const wingX = visible.x + dir * (w * 0.56 + geometry.unit * 2.5);
+      const wingH = h * 0.3;
+      const tipX = wingX + dir * geometry.unit * 5.2;
+      ctx.beginPath();
+      ctx.moveTo(wingX, visible.y - wingH);
+      ctx.lineTo(tipX, visible.y);
+      ctx.lineTo(wingX, visible.y + wingH);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 
@@ -2003,6 +2287,7 @@ function drawHitLine(
   effects: HitEffects,
   effectClockMs: number,
   approaches: Array<StringApproach | null>,
+  activeBends: Array<ActiveStringBend | null>,
 ): void {
   if (!appearance.showHitLine) return;
   const { hitX, hitY, left, right, top, bottom, gap, unit, stringXs, stringYs, orientation } = geometry;
@@ -2071,20 +2356,21 @@ function drawHitLine(
       const sy = stringYs[i];
       const flash = effects.pointFlash(effectClockMs, x, sy, Math.max(4, gap * 0.45));
       const approach = approaches[i];
+      const bendDim = activeBends[i] && Math.abs(activeBends[i]!.anchorOffsetPx) > 2 ? 0.38 : 1;
       const localEnergy = flash ? flash.energy : 0;
       const approachP = approach ? approach.proximity : 0;
       const nodeColor = flash ? flash.color : (approachP > 0.15 ? approach!.color : color);
 
       const frameR = Math.max(4.5, unit * (7.2 - approachP * 1.4 + localEnergy * 5.2));
-      ctx.strokeStyle = rgba(nodeColor, 0.4 + approachP * 0.42 + localEnergy * 0.55);
+      ctx.strokeStyle = rgba(nodeColor, (0.4 + approachP * 0.42 + localEnergy * 0.55) * bendDim);
       ctx.lineWidth = Math.max(1, unit * (1.35 + localEnergy * 1.1));
       diamondPath(ctx, x, sy, frameR * 2, frameR * 2);
       ctx.stroke();
 
       const coreR = Math.max(2, unit * (2.6 + approachP * 1.1 + localEnergy * 2.6));
-      ctx.fillStyle = localEnergy > 0.05
+      ctx.fillStyle = localEnergy > 0.05 && bendDim === 1
         ? '#ffffff'
-        : rgba(mix(nodeColor, '#ffffff', light ? 0.1 : 0.45), 0.72 + approachP * 0.28);
+        : rgba(mix(nodeColor, '#ffffff', light ? 0.1 : 0.45), (0.72 + approachP * 0.28) * bendDim);
       diamondPath(ctx, x, sy, coreR * 2, coreR * 2);
       ctx.fill();
     }
@@ -2161,20 +2447,21 @@ function drawHitLine(
     const sx = stringXs[i];
     const flash = effects.pointFlash(effectClockMs, sx, y, Math.max(4, gap * 0.45));
     const approach = approaches[i];
+    const bendDim = activeBends[i] && Math.abs(activeBends[i]!.anchorOffsetPx) > 2 ? 0.38 : 1;
     const localEnergy = flash ? flash.energy : 0;
     const approachP = approach ? approach.proximity : 0;
     const nodeColor = flash ? flash.color : (approachP > 0.15 ? approach!.color : color);
 
     const frameR = Math.max(4.5, unit * (7.2 - approachP * 1.4 + localEnergy * 5.2));
-    ctx.strokeStyle = rgba(nodeColor, 0.4 + approachP * 0.42 + localEnergy * 0.55);
+    ctx.strokeStyle = rgba(nodeColor, (0.4 + approachP * 0.42 + localEnergy * 0.55) * bendDim);
     ctx.lineWidth = Math.max(1, unit * (1.35 + localEnergy * 1.1));
     diamondPath(ctx, sx, y, frameR * 2, frameR * 2);
     ctx.stroke();
 
     const coreR = Math.max(2, unit * (2.6 + approachP * 1.1 + localEnergy * 2.6));
-    ctx.fillStyle = localEnergy > 0.05
+    ctx.fillStyle = localEnergy > 0.05 && bendDim === 1
       ? '#ffffff'
-      : rgba(mix(nodeColor, '#ffffff', light ? 0.1 : 0.45), 0.72 + approachP * 0.28);
+      : rgba(mix(nodeColor, '#ffffff', light ? 0.1 : 0.45), (0.72 + approachP * 0.28) * bendDim);
     diamondPath(ctx, sx, y, coreR * 2, coreR * 2);
     ctx.fill();
   }
@@ -2192,6 +2479,173 @@ function drawHitLine(
   ctx.lineTo(x1, y);
   ctx.lineTo(x1 - capW, y + capH);
   ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Live bend overlay on the judgement line: taut displacement rail from the
+ * resting string crossing to the bent anchor, a riding diamond receptor,
+ * deterministic pitch-tension sparks, and a compact floating pitch indicator.
+ */
+function drawActiveBendEffects(
+  ctx: CanvasRenderingContext2D,
+  geometry: LaneGeometry,
+  appearance: AppearanceSettings,
+  frame: LaneFrame,
+  activeBends: Array<ActiveStringBend | null>,
+  light: boolean,
+): void {
+  if (!appearance.showBendEffects) return;
+  const { stringXs, stringYs, hitX, hitY, gap, unit, width, height, orientation } = geometry;
+  const horizontal = orientation === 'horizontal';
+  const count = horizontal ? stringYs.length : stringXs.length;
+  const showSparks = appearance.hitEffect !== 'none' && appearance.effectIntensity > 0.02;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < count; i += 1) {
+    const bend = activeBends[i];
+    if (!bend) continue;
+    const dist = Math.abs(bend.anchorOffsetPx);
+    if (!bend.active && dist < 1.2) continue;
+
+    const hotColor = light ? mixHex(bend.color, '#c86a1e', 0.45) : '#ffd166';
+    const pulse = 0.88 + Math.sin(frame.clockMs * 0.032 + i * 1.3) * 0.12;
+    const x0 = horizontal ? hitX : stringXs[i];
+    const y0 = horizontal ? stringYs[i] : hitY;
+    const x1 = horizontal ? hitX : x0 + bend.anchorOffsetPx;
+    const y1 = horizontal ? y0 + bend.anchorOffsetPx : hitY;
+
+    // 1. Taut tension rail connecting resting string crossing to displaced bend anchor.
+    if (dist > 2) {
+      const railGrad = ctx.createLinearGradient(x0, y0, x1, y1);
+      railGrad.addColorStop(0, rgba(bend.color, 0.28 + bend.tension * 0.22));
+      railGrad.addColorStop(1, rgba(hotColor, 0.72 + bend.tension * 0.26));
+      ctx.strokeStyle = railGrad;
+      ctx.lineWidth = Math.max(3, unit * (5.2 + bend.tension * 4));
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+
+      ctx.strokeStyle = rgba('#ffffff', 0.65 + bend.tension * 0.32);
+      ctx.lineWidth = Math.max(1.1, unit * 1.8);
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+
+      // Graduation ticks along the stretched span.
+      const tickStep = Math.max(unit * 12, gap * 0.22);
+      const tickCount = Math.floor(dist / tickStep);
+      const sign = bend.anchorOffsetPx >= 0 ? 1 : -1;
+      const tickHalf = Math.max(2.5, unit * (3.2 + bend.tension * 2));
+      ctx.strokeStyle = rgba(hotColor, 0.65);
+      ctx.lineWidth = Math.max(0.8, unit * 1.1);
+      for (let t = 1; t <= tickCount; t += 1) {
+        const d = t * tickStep * sign;
+        ctx.beginPath();
+        if (horizontal) {
+          ctx.moveTo(x0 - tickHalf, y0 + d);
+          ctx.lineTo(x0 + tickHalf, y0 + d);
+        } else {
+          ctx.moveTo(x0 + d, y0 - tickHalf);
+          ctx.lineTo(x0 + d, y0 + tickHalf);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 2. Riding bend receptor halo & double diamond reticle.
+    const glow = noteGlow(hotColor);
+    if (glow) {
+      const haloR = Math.max(18, unit * (44 + bend.tension * 34) * pulse);
+      ctx.globalAlpha = (light ? 0.38 : 0.62) * (0.35 + bend.tension * 0.65);
+      ctx.drawImage(glow, x1 - haloR / 2, y1 - haloR / 2, haloR, haloR);
+      ctx.globalAlpha = 1;
+    }
+
+    const outerR = Math.max(6, unit * (8.5 + bend.tension * 5.8) * pulse);
+    ctx.strokeStyle = rgba(hotColor, 0.72 + bend.tension * 0.28);
+    ctx.lineWidth = Math.max(1.2, unit * (1.8 + bend.tension * 1.1));
+    diamondPath(ctx, x1, y1, outerR * 2, outerR * 2);
+    ctx.stroke();
+
+    // Subtle counter-rotated square ring for mechanical tension feel.
+    const sqR = outerR * 0.64;
+    ctx.strokeStyle = rgba('#ffffff', 0.45 + bend.tension * 0.4);
+    ctx.lineWidth = Math.max(0.8, unit * 1.15);
+    ctx.strokeRect(x1 - sqR, y1 - sqR, sqR * 2, sqR * 2);
+
+    const coreR = Math.max(2.8, unit * (3.4 + bend.tension * 2.8));
+    ctx.fillStyle = '#ffffff';
+    diamondPath(ctx, x1, y1, coreR * 2, coreR * 2);
+    ctx.fill();
+
+    // 3. Deterministic tension sparks streaming off the taut string (identical in preview & export).
+    if (showSparks && bend.active && bend.tension > 0.08) {
+      const intensity = clamp01(appearance.effectIntensity) * bend.tension;
+      const dir = bend.anchorOffsetPx >= 0 ? 1 : -1;
+      const sparkCount = 9;
+      for (let k = 0; k < sparkCount; k += 1) {
+        const seed = (bend.note.id * 19 + k * 73 + i * 31) % 997;
+        const period = 300 + (seed % 5) * 65;
+        const age = (((frame.clockMs + seed * 17) % period) + period) % period / period;
+        const life = Math.pow(1 - age, 1.25);
+        if (life < 0.04) continue;
+        const spread = (((seed % 21) / 10) - 1) * 1.05;
+        const travel = (unit * (16 + 44 * intensity)) * Math.pow(age, 0.68);
+        const drift = spread * unit * (22 + 28 * age);
+        const sx = horizontal ? x1 + drift : x1 + dir * travel;
+        const sy = horizontal ? y1 + dir * travel : y1 + drift;
+        const len = Math.max(3, unit * (9 + 12 * intensity) * life);
+        const sparkColor = k % 3 === 0 ? '#ffffff' : (k % 3 === 1 ? hotColor : bend.color);
+        ctx.strokeStyle = rgba(sparkColor, Math.min(0.96, life * (0.65 + intensity * 0.35)));
+        ctx.lineWidth = Math.max(1.2, unit * (1.5 + life * 1.3));
+        ctx.beginPath();
+        if (horizontal) {
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - spread * len * 0.35, sy - dir * len);
+        } else {
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - dir * len, sy - spread * len * 0.35);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 4. Compact floating live pitch pill on the past side of the judgement line.
+    if (bend.active && bend.liveValue > 0.35) {
+      const label = formatBendLabel(bend.maxValue);
+      if (label) {
+        const text = `↑ ${label}`;
+        const fade = clamp01((bend.liveValue - 0.25) / 0.8);
+        const fontSize = Math.max(9.5, unit * 11.5);
+        ctx.font = `800 ${fontSize.toFixed(1)}px ${fontStack(appearance.noteFont, 'sans-serif')}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const pillW = ctx.measureText(text).width + fontSize * 1.1;
+        const pillH = fontSize * 1.48;
+        const px = horizontal
+          ? clamp(x1 - outerR - pillW * 0.5 - unit * 6, pillW * 0.55 + unit * 6, width - pillW * 0.55 - unit * 6)
+          : clamp(x1, pillW * 0.55 + unit * 6, width - pillW * 0.55 - unit * 6);
+        const py = horizontal
+          ? clamp(y1, pillH * 0.55 + unit * 6, height - pillH * 0.55 - unit * 6)
+          : clamp(y1 + outerR + pillH * 0.55 + unit * 6, pillH * 0.55 + unit * 6, height - pillH * 0.55 - unit * 6);
+        ctx.globalAlpha = fade;
+        roundRectPath(ctx, px - pillW / 2, py - pillH / 2, pillW, pillH, pillH * 0.45);
+        ctx.fillStyle = light ? 'rgba(244, 239, 230, 0.92)' : 'rgba(6, 11, 20, 0.84)';
+        ctx.fill();
+        ctx.strokeStyle = rgba(hotColor, 0.88);
+        ctx.lineWidth = Math.max(0.9, unit * 1.25);
+        ctx.stroke();
+        ctx.fillStyle = light ? mixHex(bend.color, '#241b10', 0.3) : mixHex(hotColor, '#ffffff', 0.35);
+        ctx.fillText(text, px, py + unit * 0.4);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
   ctx.restore();
 }
 
@@ -2745,7 +3199,7 @@ function drawLaneScene(
   const timeMode = settings.layout.spacing === 'time';
   const horizontal = geometry.orientation === 'horizontal';
   const effectClockMs = frame.effectClockMs ?? frame.clockMs;
-  drawLanePanel(ctx, geometry, appearance, perspective);
+  drawLaneGlow(ctx, geometry, appearance, perspective);
 
   const visible: VisibleNote[] = [];
   const pastSpanPx = horizontal ? geometry.hitX + geometry.noteW * 2 : height - geometry.hitY + geometry.noteH * 2;
@@ -2793,7 +3247,8 @@ function drawLaneScene(
     }
   }
 
-  drawStringLines(ctx, geometry, appearance, effects, effectClockMs, approaches);
+  const activeBends = collectActiveBends(notes, bounds, settings, appearance, frame, geometry);
+  drawStringLines(ctx, geometry, appearance, effects, effectClockMs, approaches, activeBends);
   if (appearance.showBeatGuides) drawBeatGuides(ctx, geometry, appearance, score, settings, frame);
 
   const merged = planMergedGroups(notes, settings, appearance, geometry);
@@ -2827,7 +3282,7 @@ function drawLaneScene(
 
   for (const entry of visible) {
     const color = laneNoteColor(entry.note, appearance);
-    drawTail(ctx, geometry, appearance, entry.note, entry, color, frame);
+    drawTail(ctx, geometry, appearance, entry.note, entry, color, frame, light);
   }
   drawChordBridges(ctx, geometry, appearance, visible, light);
 
@@ -2853,7 +3308,8 @@ function drawLaneScene(
     ctx.fillRect(0, 0, width, height);
   }
 
-  drawHitLine(ctx, geometry, appearance, energy, effects, effectClockMs, approaches);
+  drawHitLine(ctx, geometry, appearance, energy, effects, effectClockMs, approaches, activeBends);
+  drawActiveBendEffects(ctx, geometry, appearance, frame, activeBends, light);
   effects.draw(ctx, effectClockMs, {
     unit: geometry.unit,
     hitY: geometry.hitY,
@@ -2882,11 +3338,9 @@ export function drawLaneFrame(
   const axis = settings.layout.perspectiveAxis;
   const angle = clamp(Number(settings.layout.perspectiveAngle) || 0, -60, 60);
   const perspective = (axis === 'vertical' || axis === 'horizontal') && Math.abs(angle) > 0.5;
-  const effectClockMs = frame.effectClockMs ?? frame.clockMs;
-  const bgEnergy = effects.energy(effectClockMs);
 
   ctx.clearRect(0, 0, width, height);
-  drawBackground(ctx, geometry, appearance, assets, frame, bgEnergy);
+  drawBackground(ctx, geometry, appearance, assets);
 
   let warped = false;
   if (perspective) {

@@ -262,6 +262,7 @@ export const LookPanel = React.memo(function LookPanel(props: LookPanelProps): R
   const linkSummary = [
     appearance.connectLegato ? '连音' : '',
     appearance.connectSlide ? '滑音' : '',
+    appearance.showBendEffects ? '推弦' : '',
     appearance.tailMode === 'off' ? '无尾迹' : appearance.tailMode === 'long' ? '长音尾迹' : '全尾迹',
   ].filter(Boolean).join(' · ');
 
@@ -354,20 +355,7 @@ export const LookPanel = React.memo(function LookPanel(props: LookPanelProps): R
             <Slider label="背景模糊" value={appearance.backgroundImageBlur} defaultValue={DEFAULT_APPEARANCE.backgroundImageBlur} min={0} max={30} step={1} unit="px" onChange={(value) => set({ backgroundImageBlur: value })} />
           </div>
         )}
-        <div className={appearance.backgroundMode !== 'black' ? 'tf-grid-2' : ''}>
-          {appearance.backgroundMode !== 'black' && (
-            <Slider label="轨道底板" value={appearance.lanePanel} defaultValue={DEFAULT_APPEARANCE.lanePanel} min={0} max={1} step={0.02} display={(v) => `${Math.round(v * 100)}%`} onChange={(value) => set({ lanePanel: value })} />
-          )}
-          <Slider label="轨道辉光" value={appearance.laneGlow} defaultValue={DEFAULT_APPEARANCE.laneGlow} min={0} max={1} step={0.02} display={(v) => `${Math.round(v * 100)}%`} onChange={(value) => set({ laneGlow: value })} />
-        </div>
-        {appearance.backgroundMode !== 'black' && (
-          <Toggle
-            label="舞台光氛"
-            checked={appearance.stageAtmosphere !== false}
-            onChange={(value) => set({ stageAtmosphere: value })}
-            hint="柔和舞台光束、景深弧线与漂浮光尘"
-          />
-        )}
+        <Slider label="轨道辉光" value={appearance.laneGlow} defaultValue={DEFAULT_APPEARANCE.laneGlow} min={0} max={1} step={0.02} display={(v) => `${Math.round(v * 100)}%`} onChange={(value) => set({ laneGlow: value })} />
       </CollapsibleGroup>
 
       <CollapsibleGroup
@@ -508,6 +496,12 @@ export const LookPanel = React.memo(function LookPanel(props: LookPanelProps): R
           <Toggle label="滑音连接" checked={appearance.connectSlide} onChange={(value) => set({ connectSlide: value })} />
         </div>
         <Toggle
+          label="推弦动画与轨迹"
+          checked={appearance.showBendEffects}
+          onChange={(value) => set({ showBendEffects: value })}
+          hint="按曲谱推弦曲线弯曲尾迹、拉伸琴弦并叠加张力光效。"
+        />
+        <Toggle
           label="近距离合并形状"
           checked={appearance.mergeNearShapes}
           onChange={(value) => set({ mergeNearShapes: value })}
@@ -580,6 +574,14 @@ export const EffectsPanel = React.memo(function EffectsPanel(props: EffectsPanel
   const currentEffectLabel = appearance.hitEffect === 'none'
     ? '无'
     : (EFFECT_CARDS.find((c) => c.id === appearance.hitEffect)?.label ?? '');
+  const hudCount = [
+    appearance.showTitle,
+    appearance.showArtist,
+    appearance.showMeta,
+    appearance.showProgress,
+    appearance.showWatermark,
+    appearance.combo,
+  ].filter(Boolean).length;
   return (
     <div className="tf-panel">
       <CollapsibleGroup
@@ -650,7 +652,7 @@ export const EffectsPanel = React.memo(function EffectsPanel(props: EffectsPanel
         )}
       </CollapsibleGroup>
 
-      <CollapsibleGroup title="画面信息（HUD）" defaultOpen={true}>
+      <CollapsibleGroup title="画面信息（HUD）" badge={hudCount > 0 ? `已开 ${hudCount} 项` : '关闭'} defaultOpen={false}>
         <div className="tf-toggle-grid">
           <Toggle label="标题" checked={appearance.showTitle} onChange={(value) => set({ showTitle: value })} />
           <Toggle label="艺术家" checked={appearance.showArtist} onChange={(value) => set({ showArtist: value })} />

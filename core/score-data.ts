@@ -13,6 +13,7 @@ import {
   type ScoreTimeline,
 } from './timeline';
 import type {
+  BendPoint,
   LaneNote,
   LoadedScore,
   ScoreMeta,
@@ -121,6 +122,57 @@ function tieLengthTicks(note: any): { ticks: number; heads: number } {
   return { ticks, heads };
 }
 
+/**
+ * Normalize alphaTab's bend points (offset 0..60, value in quarter-tones)
+ * across the entire tie chain into a single [0..1] pitch contour.
+ */
+function extractBendPoints(note: any, totalTicks: number): BendPoint[] | undefined {
+  if (!(totalTicks > 0)) return undefined;
+  const points: BendPoint[] = [];
+  let cursor = note;
+  let offsetTicks = 0;
+  let lastValue = 0;
+  let guard = 0;
+  let hasPositive = false;
+
+  const pushPoint = (t: number, value: number) => {
+    const clampedT = Math.min(1, Math.max(0, Math.round(t * 10000) / 10000));
+    const safeVal = Math.max(0, Number(value) || 0);
+    if (safeVal > 0) hasPositive = true;
+    const prev = points[points.length - 1];
+    if (prev && Math.abs(prev.t - clampedT) < 1e-4 && Math.abs(prev.value - safeVal) < 1e-4) return;
+    points.push({ t: clampedT, value: safeVal });
+  };
+
+  while (cursor && guard < 64) {
+    const segTicks = beatTicks(cursor.beat);
+    const raw: any[] = Array.isArray(cursor.bendPoints) ? cursor.bendPoints : [];
+    if (raw.length >= 2) {
+      if (offsetTicks > 0 && points.length === 0) {
+        pushPoint(0, 0);
+        pushPoint(offsetTicks / totalTicks, 0);
+      }
+      for (const pt of raw) {
+        const frac = Math.min(1, Math.max(0, (Number(pt?.offset) || 0) / 60));
+        const val = Math.max(0, Number(pt?.value) || 0);
+        pushPoint((offsetTicks + frac * segTicks) / totalTicks, val);
+        lastValue = val;
+      }
+    } else if (lastValue > 0) {
+      pushPoint((offsetTicks + segTicks) / totalTicks, lastValue);
+    }
+    offsetTicks += segTicks;
+    cursor = cursor.tieDestination;
+    guard += 1;
+  }
+
+  if (!hasPositive || points.length < 2) return undefined;
+  if (points[0].t > 1e-4) points.unshift({ t: 0, value: points[0].value });
+  const tail = points[points.length - 1];
+  if (tail.t < 1 - 1e-4) points.push({ t: 1, value: tail.value });
+  return points;
+}
+
 function noteVelocity(note: any): number {
   const dynamic = Number(note.dynamics);
   const base = Number.isFinite(dynamic) ? Math.min(1, Math.max(0.25, (dynamic + 1) / 9)) : 0.75;
@@ -148,6 +200,8 @@ function makeNote(
   const endTimeMs = timeAtTick(timeline, endTick);
   const tags = noteTags(note, beat);
   if (heads > 1) tags.push('tie');
+  const bendPoints = extractBendPoints(note, ticks);
+  if (bendPoints && !tags.includes('bend')) tags.push('bend');
   const fret = Number(note.fret) || 0;
   return {
     id,
@@ -169,6 +223,7 @@ function makeNote(
     chordSize,
     tags,
     tieCount: heads - 1,
+    ...(bendPoints ? { bendPoints } : {}),
   };
 }
 

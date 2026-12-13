@@ -4,11 +4,14 @@ import * as alphaTab from '@coderline/alphatab';
 import { computeExportFrameTime } from '../core/export-video';
 import { parseScore } from '../core/score-data';
 import {
+  bendDeflectionPx,
   computeGeometry,
+  formatBendLabel,
   keySignatureLabel,
   laneNoteColor,
   mapNotePos,
   noteHitPoint,
+  sampleBendValue,
   visibleBeatGuideTickRange,
 } from '../core/render/lane';
 import { HitEffects } from '../core/render/effects';
@@ -230,4 +233,104 @@ test('high scroll speeds up to 2400 px/s and 720 px/beat are preserved by comput
   const g4k = computeGeometry(3840, 2160, track, settings);
   assert.ok(Math.abs(g4k.unit - 2.0) < 1e-6, '4K canvas unit is 2.0');
   assert.ok(Math.abs(g4k.pxPerMs - 4.8) < 1e-6, '4K pxPerMs scales linearly with unit');
+});
+
+test('HUD items default to off and theme presets do not turn HUD back on', () => {
+  const a = DEFAULT_SETTINGS.appearance;
+  assert.equal(a.showTitle, false);
+  assert.equal(a.showArtist, false);
+  assert.equal(a.showMeta, false);
+  assert.equal(a.showProgress, false);
+  assert.equal(a.showWatermark, false);
+  assert.equal(a.combo, false);
+  assert.equal(a.showBendEffects, true);
+
+  for (const preset of APPEARANCE_PRESETS) {
+    assert.equal(preset.patch.showTitle, undefined, `${preset.id} must not re-enable showTitle`);
+    assert.equal(preset.patch.showArtist, undefined, `${preset.id} must not re-enable showArtist`);
+    assert.equal(preset.patch.showMeta, undefined, `${preset.id} must not re-enable showMeta`);
+    assert.equal(preset.patch.showProgress, undefined, `${preset.id} must not re-enable showProgress`);
+    assert.equal(preset.patch.showWatermark, undefined, `${preset.id} must not re-enable showWatermark`);
+    assert.equal(preset.patch.combo, undefined, `${preset.id} must not re-enable combo`);
+  }
+});
+
+test('score parser normalizes single, bend-release, pre-bend, and tied bend contours', () => {
+  const tex = String.raw`\tempo 120 .
+:4 7.3{b (0 4 8)} 7.3{b (0 4 4 0)} 7.3{b (4 4)} |
+:4 7.3{b (0 4)} 7.3{t b (4 4)} 7.3{t b (4 0)} 5.3 |`;
+  const importer = new alphaTab.importer.AlphaTexImporter();
+  importer.initFromString(tex, new alphaTab.Settings());
+  const loaded = parseScore(importer.readScore(), { tex });
+  const notes = loaded.tracks[0].notes;
+  assert.equal(notes.length, 5, 'tied bend merges into one note event');
+
+  // 1. Simple 2-step bend (0 -> 8)
+  assert.ok(notes[0].bendPoints && notes[0].bendPoints.length >= 2);
+  assert.equal(notes[0].bendPoints![0].value, 0);
+  assert.equal(notes[0].bendPoints![notes[0].bendPoints!.length - 1].value, 8);
+
+  // 2. Bend & release (0 -> 4 -> 4 -> 0)
+  const br = notes[1].bendPoints!;
+  assert.ok(br && br.length >= 4);
+  assert.equal(br[0].value, 0);
+  assert.equal(sampleBendValue(br, 0.5), 4);
+  assert.equal(br[br.length - 1].value, 0);
+
+  // 3. Pre-bend hold (4 -> 4)
+  const pre = notes[2].bendPoints!;
+  assert.ok(pre && pre.length >= 2);
+  assert.equal(sampleBendValue(pre, 0), 4);
+  assert.equal(sampleBendValue(pre, 1), 4);
+
+  // 4. Tied 3-beat bend -> hold -> release
+  const tied = notes[3];
+  assert.equal(tied.tieCount, 2);
+  assert.ok(tied.tags.includes('bend'));
+  assert.ok(tied.bendPoints && tied.bendPoints.length >= 4);
+  assert.equal(sampleBendValue(tied.bendPoints!, 0), 0);
+  assert.ok(Math.abs(sampleBendValue(tied.bendPoints!, 0.5) - 4) < 1e-3);
+  assert.equal(sampleBendValue(tied.bendPoints!, 1), 0);
+
+  // 5. Normal note has no bendPoints
+  assert.equal(notes[4].bendPoints, undefined);
+});
+
+test('bend sampling, labels, and orientation-aware deflection math are monotone and bounded', () => {
+  const curve = [{ t: 0, value: 0 }, { t: 1, value: 4 }];
+  assert.equal(sampleBendValue(curve, 0), 0);
+  assert.ok(Math.abs(sampleBendValue(curve, 0.5) - 2) < 1e-6);
+  assert.equal(sampleBendValue(curve, 1), 4);
+  assert.ok(sampleBendValue(curve, 0.25) < sampleBendValue(curve, 0.5));
+  assert.ok(sampleBendValue(curve, 0.75) > sampleBendValue(curve, 0.5));
+
+  assert.equal(formatBendLabel(0), '');
+  assert.equal(formatBendLabel(2), '½');
+  assert.equal(formatBendLabel(4), 'Full');
+  assert.equal(formatBendLabel(6), '1½');
+  assert.equal(formatBendLabel(8), '2');
+
+  const track: TrackScore = {
+    info: { index: 0, name: 'Guitar', instrument: 'Guitar', stringCount: 6, tuning: [40, 45, 50, 55, 59, 64], noteCount: 0, isPercussion: false, isStringed: true },
+    notes: [],
+  };
+  const vSettings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  vSettings.layout.orientation = 'vertical';
+  vSettings.appearance.stringOrder = 'high-right';
+  const vGeom = computeGeometry(1920, 1080, track, vSettings);
+  const half = bendDeflectionPx(2, vGeom, vSettings.appearance);
+  const full = bendDeflectionPx(4, vGeom, vSettings.appearance);
+  const dbl = bendDeflectionPx(8, vGeom, vSettings.appearance);
+  assert.ok(half > 0 && full > half && dbl > full, 'vertical high-right bends positively and monotonically');
+  assert.ok(dbl <= vGeom.gap * 1.19, 'deflection stays bounded within lane margin');
+
+  vSettings.appearance.stringOrder = 'high-left';
+  const leftFull = bendDeflectionPx(4, vGeom, vSettings.appearance);
+  assert.ok(Math.abs(leftFull + full) < 1e-6, 'vertical high-left mirrors bend direction');
+
+  const hSettings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  hSettings.layout.orientation = 'horizontal';
+  const hGeom = computeGeometry(1920, 1080, track, hSettings);
+  const hFull = bendDeflectionPx(4, hGeom, hSettings.appearance);
+  assert.ok(hFull < 0, 'horizontal traditional tab bends upward (-Y)');
 });
