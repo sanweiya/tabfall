@@ -14,6 +14,8 @@ import {
 } from 'mediabunny';
 import type { LaneAssets } from './render/lane';
 import { computeGeometry, drawLaneFrame, laneNoteColor, noteHitPoint, type LaneFrame } from './render/lane';
+import { isWebGL2Available, WebGLLaneRenderer } from './render/webgl';
+import { buildCueSheet, packTarArchive, type TarEntry } from './cue-sheet';
 import { HitEffects } from './render/effects';
 import { ScrollSmoother, TICKS_PER_QUARTER, smoothingLookaheadMs, tickAtTimeUnclamped } from './timeline';
 import type { ExportContainer, LoadedScore, ProjectSettings, SmoothLookahead, TrackScore } from './types';
@@ -622,6 +624,132 @@ export function computeExportFrameTime(
   return { clockMs, scoreTime, laneTime };
 }
 
+async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('PNG 编码失败'))), 'image/png');
+  });
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+/** Export a lossless RGBA PNG image sequence packed into a `.tar` archive (for ProRes 4444 / NLE compositing). */
+async function exportPngTarSequence(
+  loaded: LoadedScore,
+  track: TrackScore,
+  settings: ProjectSettings,
+  options: ExportVideoOptions,
+  width: number,
+  height: number,
+  fps: number,
+  leadInMs: number,
+  outroMs: number,
+): Promise<ExportVideoResult> {
+  const scoreDurationMs = loaded.meta.durationMs;
+  const totalDurationMs = leadInMs + scoreDurationMs + outroMs;
+  const frameCount = Math.max(1, Math.ceil(totalDurationMs / 1000 * fps));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: true });
+  if (!ctx) throw new Error('无法创建透明导出画布');
+
+  let webgl: WebGLLaneRenderer | null = null;
+  if (settings.appearance.renderEngine === 'webgl' && isWebGL2Available()) {
+    try { webgl = new WebGLLaneRenderer(); } catch { webgl = null; }
+  }
+
+  const effects = new HitEffects();
+  const smoother = new ScrollSmoother();
+  const smoothing = clamp(settings.layout.smoothing, 0, 1);
+  const lookaheadMode = settings.layout.lookahead;
+  const lookaheadMs = smoothingLookaheadMs(smoothing, lookaheadMode);
+  const timeMode = settings.layout.spacing === 'time';
+  const geometry = computeGeometry(width, height, track, settings);
+  const timing = straightTiming(leadInMs, scoreDurationMs, outroMs);
+
+  const entries: TarEntry[] = [];
+  let hitIndex = 0;
+  let combo = 0;
+
+  try {
+    options.onProgress(5, 'video');
+    for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
+      if (options.isCancelled()) throw new Error('cancelled');
+      const { clockMs, scoreTime, laneTime } = computeExportFrameTime(
+        frameIndex, fps, leadInMs, timing.audioSpanMs, timing.scoreAtClock,
+      );
+      const anchor = timeMode ? laneTime : tickAtTimeUnclamped(loaded.timeline, laneTime);
+      const targetPosition = timeMode ? laneTime + lookaheadMs : tickAtTimeUnclamped(loaded.timeline, laneTime + lookaheadMs);
+      const dt = 1 / fps;
+      const visual = smoothPosition(smoother, targetPosition, anchor, dt, smoothing, lookaheadMode, timeMode);
+      while (clockMs >= 0 && hitIndex < track.notes.length && track.notes[hitIndex].timeMs <= scoreTime + 0.01) {
+        const note = track.notes[hitIndex];
+        hitIndex += 1;
+        combo += 1;
+        if (scoreTime - note.timeMs <= 240) {
+          const { x, y } = noteHitPoint(geometry, note.string);
+          const color = laneNoteColor(note, settings.appearance);
+          effects.spawn(
+            x, y, color, settings.appearance.accent2, note.timeMs,
+            settings.appearance.hitEffect,
+            settings.appearance.effectIntensity * (note.chordSize > 2 ? 0.72 : 1),
+            settings.appearance.effectDuration,
+          );
+        }
+      }
+      effects.update(laneTime);
+      const frame: LaneFrame = {
+        clockMs: laneTime,
+        visualTick: timeMode ? tickAtTimeUnclamped(loaded.timeline, laneTime) : visual,
+        visualMs: timeMode ? visual : laneTime,
+        scoreDurationMs,
+        leadInMs,
+        combo,
+        playing: true,
+      };
+      if (webgl) {
+        webgl.renderToContext(ctx, width, height, loaded, track, settings, frame, effects, options.assets);
+      } else {
+        drawLaneFrame(ctx, width, height, loaded, track, settings, frame, effects, options.assets);
+      }
+      const pngBytes = await canvasToPngBytes(canvas);
+      entries.push({
+        name: `frames/frame_${String(frameIndex + 1).padStart(5, '0')}.png`,
+        data: pngBytes,
+      });
+      if (frameIndex % 2 === 0) {
+        options.onProgress(5 + (frameIndex / frameCount) * 88, 'video');
+        await sleep(0);
+      }
+    }
+
+    options.onProgress(95, 'finalize');
+    const encoder = new TextEncoder();
+    const cue = buildCueSheet(loaded, track, { leadInSec: leadInMs / 1000, outroSec: outroMs / 1000 });
+    entries.push({ name: 'cue-sheet.json', data: encoder.encode(JSON.stringify(cue, null, 2)) });
+    entries.push({
+      name: 'README-ffmpeg.txt',
+      data: encoder.encode(
+        `TABFALL Lossless RGBA PNG Sequence (${width}x${height} @ ${fps}fps)\n\n`
+        + `Extract:\n  tar -xf <archive>.tar\n\n`
+        + `Convert to ProRes 4444 (.mov with Alpha, ideal for DaVinci Resolve / Premiere / AE):\n`
+        + `  ffmpeg -framerate ${fps} -i frames/frame_%05d.png -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le output_alpha.mov\n\n`
+        + `Convert to WebM VP9 with Alpha:\n`
+        + `  ffmpeg -framerate ${fps} -i frames/frame_%05d.png -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0 -crf 18 output_alpha.webm\n`,
+      ),
+    });
+    const tarBytes = packTarArchive(entries);
+    options.onProgress(100, 'finalize');
+    return {
+      blob: new Blob([tarBytes.buffer as ArrayBuffer], { type: 'application/x-tar' }),
+      audioSource: null,
+      warning: '已打包为无损 RGBA PNG 序列（含 cue-sheet.json 与 FFmpeg 转 ProRes 4444 命令说明），可直接拖入剪辑软件或转为带透明通道视频。',
+    };
+  } finally {
+    webgl?.dispose();
+  }
+}
+
 /** Render and mux the whole video. */
 export async function exportVideo(
   api: any,
@@ -638,6 +766,10 @@ export async function exportVideo(
   // Video encoders (especially H.264 / YUV420) require even dimensions.
   const width = Math.max(160, Math.round(clamp(options.width, 160, 4096) / 2) * 2);
   const height = Math.max(90, Math.round(clamp(options.height, 90, 4096) / 2) * 2);
+
+  if (options.container === 'png-tar') {
+    return exportPngTarSequence(loaded, track, settings, options, width, height, fps, leadInMs, outroMs);
+  }
 
   options.onProgress(1, 'audio');
   const soundtrack = await buildSoundtrack(api, loaded, track.info.index, { ...options, width, height, fps }, (ratio) => {
@@ -678,8 +810,13 @@ export async function exportVideo(
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const isTransparent = settings.appearance.backgroundMode === 'transparent';
+    const ctx = canvas.getContext('2d', { alpha: isTransparent });
     if (!ctx) throw new Error('无法创建画布');
+    let webgl: WebGLLaneRenderer | null = null;
+    if (settings.appearance.renderEngine === 'webgl' && isWebGL2Available()) {
+      try { webgl = new WebGLLaneRenderer(); } catch { webgl = null; }
+    }
     // Declared before the encoder: its output callback closes over this list and
     // must not touch it in the temporal dead zone if the encoder fails early.
     const pending: Promise<void>[] = [];
@@ -748,7 +885,11 @@ export async function exportVideo(
           combo,
           playing: true,
         };
-        drawLaneFrame(ctx, width, height, loaded, track, settings, frame, effects, options.assets);
+        if (webgl) {
+          webgl.renderToContext(ctx, width, height, loaded, track, settings, frame, effects, options.assets);
+        } else {
+          drawLaneFrame(ctx, width, height, loaded, track, settings, frame, effects, options.assets);
+        }
         const videoFrame = new VideoFrame(canvas, {
           timestamp: Math.round(frameIndex * 1_000_000 / fps),
           duration: Math.round(1_000_000 / fps),
@@ -769,6 +910,7 @@ export async function exportVideo(
       await encoder.flush();
       if (pending.length) await Promise.all(pending.splice(0));
     } finally {
+      webgl?.dispose();
       try { encoder.close(); } catch { /* closed */ }
     }
     if (encodeError) throw encodeError;
@@ -791,6 +933,9 @@ export async function exportVideo(
     warnings.push('当前浏览器不支持 AAC 编码，MP4 使用 Opus 音轨（Chrome / VLC 可播放）');
   } else if (soundtrack.buffer && !withAudio) {
     warnings.push('浏览器没有可用的音频编码器，已导出无声视频');
+  }
+  if (settings.appearance.backgroundMode === 'transparent') {
+    warnings.push('MP4/WebM 浏览器编码不含透明通道；如需真透明叠加素材，请改选「PNG 透明序列」');
   }
   const warning = warnings.length > 0 ? warnings.join('；') : undefined;
   return {

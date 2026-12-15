@@ -1,5 +1,6 @@
 /** Public data model shared by the parser, renderer, UI and exporter. */
 
+export type RenderEngine = 'canvas2d' | 'webgl';
 export type SpacingMode = 'beat' | 'time';
 export type LaneOrientation = 'vertical' | 'horizontal';
 export type NoteShape = 'capsule' | 'circle' | 'square' | 'text' | 'diamond';
@@ -8,7 +9,7 @@ export type HitEffectKind = 'phigros' | 'smoke' | 'spark' | 'ripple' | 'prism' |
 export type TailMode = 'off' | 'long' | 'all';
 export type SmoothLookahead = 'off' | 'conservative' | 'normal' | 'aggressive';
 export type StringOrder = 'high-right' | 'high-left';
-export type BackgroundMode = 'gradient' | 'black';
+export type BackgroundMode = 'gradient' | 'black' | 'transparent';
 export type PerspectiveAxis = 'off' | 'vertical' | 'horizontal';
 export type ConnectionStyle = 'line' | 'ribbon' | 'dashed';
 
@@ -145,7 +146,21 @@ export interface LayoutSettings {
 export interface AppearanceSettings {
   /** Named preset currently active (for the UI chip state). */
   preset: string;
-  /** 'black' renders a pure #000 frame for additive/screen compositing. */
+  /** Renderer backend: classic Canvas 2D or Three.js WebGL2 HDR cinematic engine. */
+  renderEngine: RenderEngine;
+  /** HDR bloom strength in WebGL2 mode (0..2). */
+  webglBloom: number;
+  /** Cinematic 3D camera angle tilt in WebGL2 mode (0 = studio flat, 1 = deep macro 3D). */
+  webglCameraTilt: number;
+  /** Hit-reactive chromatic aberration & optical polish in WebGL2 mode (0..1). */
+  webglChromatic: number;
+  /** Dynamic fluid-ink void intensity in WebGL2 mode (0 = calm dark gradient, 1 = balanced, 1.5 = rich flow). */
+  webglFluid: number;
+  /** Hit effect size multiplier in WebGL2 mode (0.5..1.5, 1 = calibrated compact default). */
+  webglEffectScale: number;
+  /** 3D hit micro-particle density multiplier in WebGL2 mode (0..2). */
+  webglParticleDensity: number;
+  /** 'black' renders a pure #000 frame for screen compositing; 'transparent' renders true RGBA alpha. */
   backgroundMode: BackgroundMode;
   backgroundTop: string;
   backgroundBottom: string;
@@ -227,7 +242,7 @@ export interface AppearanceSettings {
   comboScale: number;
 }
 
-export type ExportContainer = 'mp4' | 'webm';
+export type ExportContainer = 'mp4' | 'webm' | 'png-tar';
 export type ExportQuality = 'low' | 'normal' | 'high';
 export type ExportAudioMode = 'synth' | 'backing' | 'none';
 
@@ -295,6 +310,13 @@ export const DEFAULT_VOICE_COLORS: string[] = ['#3ee8ff', '#ff5fd2', '#ffd166', 
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   preset: 'neon-cyan',
+  renderEngine: 'canvas2d',
+  webglBloom: 0.95,
+  webglCameraTilt: 0.36,
+  webglChromatic: 0.24,
+  webglFluid: 1,
+  webglEffectScale: 1,
+  webglParticleDensity: 1,
   backgroundMode: 'gradient',
   backgroundTop: '#040812',
   backgroundBottom: '#0a162b',
@@ -477,10 +499,62 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
       hitFlash: 0.55, showChordBridges: true,
     },
   },
+  {
+    id: 'cinema-amber',
+    label: '电影黑金 · 3D',
+    patch: {
+      renderEngine: 'webgl',
+      webglBloom: 0.95,
+      webglCameraTilt: 0.36,
+      webglChromatic: 0.24,
+      webglFluid: 1,
+      webglEffectScale: 1,
+      webglParticleDensity: 1,
+      backgroundMode: 'gradient',
+      backgroundTop: '#020308', backgroundBottom: '#070912',
+      laneGlow: 0.70, accent: '#f5be5b', accent2: '#4cd8f0',
+      stringColor: '#b8cce0', stringOpacity: 0.56, stringWidth: 1.85,
+      noteColorMode: 'voice',
+      voiceColors: ['#f5be5b', '#4cd8f0', '#ff6e42', '#8ce6b8'],
+      stringColors: ['#ffd88a', '#f5be5b', '#ff8c5a', '#4cd8f0', '#8ce6b8', '#c4a7e7', '#ffffff', '#ffffff'],
+      noteTextColor: '#ffffff', noteAutoText: true, noteGlow: 0.68, noteBorder: 0.78,
+      tailMode: 'long', tailWidth: 0.48, tailOpacity: 0.58,
+      hitLineColor: '#ffd57a', hitLineWidth: 3.8, hitLineGlow: 0.78, hitLineExtension: 0.65,
+      showBeatGuides: true, beatGuideOpacity: 0.14,
+      hitEffect: 'phigros', effectIntensity: 0.92, effectDuration: 0.70,
+      hitFlash: 0.32, showChordBridges: true,
+    },
+  },
+  {
+    id: 'alpha-overlay',
+    label: '透明叠层 · 素材',
+    patch: {
+      renderEngine: 'webgl',
+      webglBloom: 0.95,
+      webglCameraTilt: 0.18,
+      webglChromatic: 0.20,
+      webglFluid: 0,
+      webglEffectScale: 1,
+      webglParticleDensity: 1,
+      backgroundMode: 'transparent',
+      backgroundTop: '#000000', backgroundBottom: '#000000',
+      laneGlow: 0.70, accent: '#f5be5b', accent2: '#4cd8f0',
+      stringColor: '#d8e4f0', stringOpacity: 0.56, stringWidth: 1.80,
+      noteColorMode: 'voice',
+      voiceColors: ['#f5be5b', '#4cd8f0', '#ff6e42', '#8ce6b8'],
+      stringColors: ['#3ee8ff', '#5ef2b6', '#ffd166', '#ff8c5a', '#ff5fd2', '#9e86ff', '#ffffff', '#ffffff'],
+      noteTextColor: '#ffffff', noteAutoText: true, noteGlow: 0.68, noteBorder: 0.78,
+      hitLineColor: '#ffd57a', hitLineWidth: 3.8, hitLineGlow: 0.78, hitLineExtension: 0.65,
+      hitEffect: 'phigros', effectIntensity: 0.90, effectDuration: 0.70,
+      hitFlash: 0.32, showChordBridges: true,
+    },
+  },
 ];
 
 export const RESOLUTIONS = [
   { id: '1080p', label: '横屏 1080p · 16:9', width: 1920, height: 1080 },
+  { id: '4k', label: '超清 4K · 16:9', width: 3840, height: 2160 },
+  { id: 'strip', label: '并列横幅 1920×540 · 32:9', width: 1920, height: 540 },
   { id: '720p', label: '横屏 720p · 16:9', width: 1280, height: 720 },
   { id: 'portrait', label: '竖屏 1080×1920 · 9:16', width: 1080, height: 1920 },
   { id: 'portrait720', label: '竖屏 720×1280 · 9:16', width: 720, height: 1280 },

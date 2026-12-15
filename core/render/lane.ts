@@ -256,8 +256,8 @@ export function noteHitPoint(geometry: LaneGeometry, stringNumber: number): { x:
 }
 
 function isLightBackground(appearance: AppearanceSettings): boolean {
-  // A pure black canvas is always the dark theme, whatever the gradient colours say.
-  return appearance.backgroundMode !== 'black' && luminance(appearance.backgroundTop) > 0.55;
+  // Pure black and transparent overlays always use the dark/luminous theme.
+  return appearance.backgroundMode === 'gradient' && luminance(appearance.backgroundTop) > 0.55;
 }
 
 function rgba(hex: string, alpha: number): string {
@@ -483,6 +483,11 @@ function drawBackground(
   assets: LaneAssets,
 ): void {
   const { width, height } = geometry;
+  if (appearance.backgroundMode === 'transparent') {
+    // True RGBA alpha = 0 backdrop for direct NLE compositing.
+    ctx.clearRect(0, 0, width, height);
+    return;
+  }
   if (appearance.backgroundMode === 'black') {
     // Exactly #000: no gradient, image or vignette, so the frame can be
     // composited over another video with additive / screen blending.
@@ -3361,4 +3366,32 @@ export function drawLaneFrame(
   if (appearance.backgroundMode === 'black') drawFrameEdgeFade(ctx, width, height);
   drawHud(ctx, geometry, appearance, score, track, frame, track.info.name);
   return geometry;
+}
+
+/** Paint only the flat 2D HUD overlay (used on top of WebGL2 frames when HUD items are enabled). */
+export function drawHudOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  score: LoadedScore,
+  track: TrackScore,
+  settings: ProjectSettings,
+  frame: LaneFrame,
+): void {
+  const appearance = settings.appearance;
+  if (
+    !appearance.showTitle
+    && !appearance.showArtist
+    && !appearance.showMeta
+    && !appearance.showProgress
+    && !appearance.showWatermark
+    && !(appearance.combo && frame.combo > 1)
+    && !(frame.clockMs < 0 && frame.leadInMs > 0)
+  ) {
+    return;
+  }
+  const geometry = computeGeometry(width, height, track, settings);
+  const light = isLightBackground(appearance);
+  drawLaneHud(ctx, geometry, appearance, frame, light, 0);
+  drawHud(ctx, geometry, appearance, score, track, frame, track.info.name);
 }

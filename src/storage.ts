@@ -68,10 +68,20 @@ export function loadSettings(): ProjectSettings {
     const migratedColorMode = rawMode === 'uniform' || rawMode === 'voice' || rawMode === 'key'
       ? rawMode
       : (rawMode === 'accent' ? 'uniform' : DEFAULT_APPEARANCE.noteColorMode);
+    const rawBg = String((parsed.appearance as any)?.backgroundMode ?? '');
+    const migratedBg = rawBg === 'gradient' || rawBg === 'black' || rawBg === 'transparent'
+      ? rawBg
+      : DEFAULT_APPEARANCE.backgroundMode;
+    const rawEngine = String((parsed.appearance as any)?.renderEngine ?? '');
+    const migratedEngine = rawEngine === 'webgl' || rawEngine === 'canvas2d'
+      ? rawEngine
+      : DEFAULT_APPEARANCE.renderEngine;
     const appearance: AppearanceSettings = {
       ...JSON.parse(JSON.stringify(DEFAULT_APPEARANCE)),
       ...(parsed.appearance ?? {}),
       noteColorMode: migratedColorMode,
+      backgroundMode: migratedBg,
+      renderEngine: migratedEngine,
       // Data URLs are intentionally session-only: a large background photo
       // would blow through the localStorage quota and break saving.
       backgroundImage: null,
@@ -90,10 +100,14 @@ export function loadSettings(): ProjectSettings {
       ...(parsed.layout ?? {}),
       orientation: parsed.layout?.orientation === 'horizontal' ? 'horizontal' as const : 'vertical' as const,
     };
+    const rawContainer = String((parsed.video as any)?.container ?? '');
+    const migratedContainer = rawContainer === 'mp4' || rawContainer === 'webm' || rawContainer === 'png-tar'
+      ? rawContainer
+      : DEFAULT_VIDEO.container;
     return {
       layout,
       appearance,
-      video: { ...DEFAULT_VIDEO, ...(parsed.video ?? {}) },
+      video: { ...DEFAULT_VIDEO, ...(parsed.video ?? {}), container: migratedContainer },
     };
   } catch {
     return defaultSettings();
@@ -138,10 +152,15 @@ export function formatResolution(width: number, height: number): string {
 }
 
 export function estimateExportBytes(settings: ProjectSettings, totalDurationMs: number): number {
-  const { width, height, fps, quality } = settings.video;
+  const { width, height, fps, quality, container } = settings.video;
+  const seconds = Math.max(0, totalDurationMs) / 1000;
+  if (container === 'png-tar') {
+    const frames = Math.max(1, Math.ceil(seconds * fps));
+    const approxBytesPerPng = Math.round(width * height * 0.14);
+    return frames * approxBytesPerPng;
+  }
   const factor = quality === 'low' ? 0.45 : quality === 'high' ? 1.7 : 1;
   const bitrate = Math.min(30_000_000, Math.max(2_000_000, width * height * (fps >= 50 ? 8 : 4.5))) * factor;
-  const seconds = Math.max(0, totalDurationMs) / 1000;
   const audioBytesPerSec = settings.video.includeAudio ? 160_000 / 8 : 0;
   return Math.round((bitrate / 8 + audioBytesPerSec) * seconds);
 }

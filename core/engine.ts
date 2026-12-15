@@ -26,8 +26,11 @@ import {
   type LaneAssets,
   type LaneFrame,
 } from './render/lane';
+import { isWebGL2Available, WebGLLaneRenderer } from './render/webgl';
+import { buildCueSheet, type CueSheet } from './cue-sheet';
 import type {
   AppStatus,
+  ExportContainer,
   LaneNote,
   LoadedScore,
   ProjectSettings,
@@ -115,6 +118,8 @@ export class LaneEngine {
   private previewEffectActive = false;
   private previewEffectMs = 0;
   private previewEffectString = 0;
+  private webglRenderer: WebGLLaneRenderer | null = null;
+  private webglFailed = false;
 
   constructor(host: HTMLElement, canvas: HTMLCanvasElement, options: EngineOptions) {
     this.host = host;
@@ -720,6 +725,22 @@ export class LaneEngine {
     };
   }
 
+  private getWebGLRenderer(): WebGLLaneRenderer | null {
+    if (this.webglFailed) return null;
+    if (this.webglRenderer) return this.webglRenderer;
+    if (!isWebGL2Available()) {
+      this.webglFailed = true;
+      return null;
+    }
+    try {
+      this.webglRenderer = new WebGLLaneRenderer();
+      return this.webglRenderer;
+    } catch {
+      this.webglFailed = true;
+      return null;
+    }
+  }
+
   private draw(dt = 1 / 60): void {
     const ctx = this.canvas.getContext('2d');
     if (!ctx) return;
@@ -733,6 +754,13 @@ export class LaneEngine {
     const frame = this.currentFrame(dt);
     this.lastFrame = frame;
     this.needsDraw = false;
+    if (this.settings.appearance.renderEngine === 'webgl') {
+      const gl = this.getWebGLRenderer();
+      if (gl) {
+        gl.renderToContext(ctx, width, height, this.loaded, this.track, this.settings, frame, this.effects, this.assets);
+        return;
+      }
+    }
     drawLaneFrame(ctx, width, height, this.loaded, this.track, this.settings, frame, this.effects, this.assets);
   }
 
@@ -798,11 +826,19 @@ export class LaneEngine {
     };
   }
 
+  buildCurrentCueSheet(): CueSheet {
+    if (!this.loaded || !this.track) throw new Error('还没有可导出的曲谱');
+    return buildCueSheet(this.loaded, this.track, {
+      leadInSec: this.settings.layout.leadInSec,
+      outroSec: this.settings.layout.outroSec,
+    });
+  }
+
   async exportCurrent(options: {
     width: number;
     height: number;
     fps: number;
-    container: 'mp4' | 'webm';
+    container: ExportContainer;
     quality: 'low' | 'normal' | 'high';
     includeAudio: boolean;
     onProgress: (progress: number, phase: 'audio' | 'video' | 'finalize') => void;
@@ -830,6 +866,10 @@ export class LaneEngine {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
     this.effects.clear();
+    if (this.webglRenderer) {
+      this.webglRenderer.dispose();
+      this.webglRenderer = null;
+    }
     try { this.api.pause(); } catch { /* ignore */ }
     try { this.api.destroy(); } catch { /* ignore */ }
     this.host.innerHTML = '';

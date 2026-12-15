@@ -7,9 +7,11 @@ import {
   RESOLUTIONS,
   type AppearanceSettings,
   type BackgroundMode,
+  type ExportContainer,
   type LayoutSettings,
   type LoadedScore,
   type ProjectSettings,
+  type RenderEngine,
   type VideoSettings,
 } from '../core/types';
 import {
@@ -304,22 +306,91 @@ export const LookPanel = React.memo(function LookPanel(props: LookPanelProps): R
 
       <CollapsibleGroup
         title="画布与轨道"
-        badge={appearance.backgroundMode === 'black' ? '纯黑叠加' : '渐变底'}
+        badge={
+          `${appearance.renderEngine === 'webgl' ? 'WebGL2 3D' : 'Canvas 2D'} · ${
+            appearance.backgroundMode === 'transparent'
+              ? '透明通道'
+              : appearance.backgroundMode === 'black'
+                ? '纯黑叠加'
+                : '渐变底'
+          }`
+        }
       >
+        <Segmented
+          label="渲染引擎"
+          value={appearance.renderEngine}
+          options={[
+            { value: 'canvas2d', label: 'Canvas 2D（经典）' },
+            { value: 'webgl', label: 'WebGL2 电影光影' },
+          ]}
+          onChange={(value) => set({ renderEngine: value as RenderEngine })}
+          hint={appearance.renderEngine === 'webgl'
+            ? 'Three.js 实时 HDR Bloom 辉光 + 3D 立体音符与物理震弦，支持透明通道导出。'
+            : '经典矢量 2D 引擎，完整保留 Phigros 等纯平面特效与高锐度排版。'}
+        />
+        {appearance.renderEngine === 'webgl' && (
+          <div className="tf-grid-2">
+            <Slider
+              label="HDR 辉光"
+              value={appearance.webglBloom}
+              defaultValue={DEFAULT_APPEARANCE.webglBloom}
+              min={0}
+              max={2}
+              step={0.05}
+              display={(v) => `${Math.round(v * 100)}%`}
+              onChange={(value) => set({ webglBloom: value })}
+            />
+            <Slider
+              label="3D 电影倾角"
+              value={appearance.webglCameraTilt}
+              defaultValue={DEFAULT_APPEARANCE.webglCameraTilt}
+              min={0}
+              max={1}
+              step={0.02}
+              display={(v) => (v <= 0.02 ? '平面并列' : `${Math.round(v * 100)}%`)}
+              onChange={(value) => set({ webglCameraTilt: value })}
+            />
+            <Slider
+              label="光学色散"
+              value={appearance.webglChromatic}
+              defaultValue={DEFAULT_APPEARANCE.webglChromatic}
+              min={0}
+              max={1}
+              step={0.02}
+              display={(v) => `${Math.round(v * 100)}%`}
+              onChange={(value) => set({ webglChromatic: value })}
+            />
+            {appearance.backgroundMode === 'gradient' && (
+              <Slider
+                label="虚空流体浓度"
+                value={appearance.webglFluid}
+                defaultValue={DEFAULT_APPEARANCE.webglFluid}
+                min={0}
+                max={1.5}
+                step={0.05}
+                display={(v) => (v <= 0.02 ? '关闭' : `${Math.round(v * 100)}%`)}
+                onChange={(value) => set({ webglFluid: value })}
+              />
+            )}
+          </div>
+        )}
         <Segmented
           label="背景模式"
           value={appearance.backgroundMode}
           options={[
             { value: 'gradient', label: '渐变' },
-            { value: 'black', label: '纯黑 · 叠加用' },
+            { value: 'black', label: '纯黑' },
+            { value: 'transparent', label: '透明通道' },
           ]}
           onChange={(value) => set({ backgroundMode: value as BackgroundMode })}
-          hint={appearance.backgroundMode === 'black'
-            ? '真正 #000 纯黑底，四边淡到 0，可直接用加亮/滤色叠到其他视频。'
-            : undefined}
+          hint={appearance.backgroundMode === 'transparent'
+            ? '真 RGBA 透明背景，搭配「PNG 序列」导出可直接拖入达芬奇 / PR / AE 与实拍画面并列合成。'
+            : appearance.backgroundMode === 'black'
+              ? '真正 #000 纯黑底，四边淡到 0，可直接用加亮/滤色叠到其他视频。'
+              : undefined}
         />
         <div className="tf-grid-2">
-          {appearance.backgroundMode !== 'black' && (
+          {appearance.backgroundMode === 'gradient' && (
             <>
               <ColorField label="背景上" value={appearance.backgroundTop} onChange={(value) => set({ backgroundTop: value })} />
               <ColorField label="背景下" value={appearance.backgroundBottom} onChange={(value) => set({ backgroundBottom: value })} />
@@ -328,7 +399,7 @@ export const LookPanel = React.memo(function LookPanel(props: LookPanelProps): R
           <ColorField label="主强调色" value={appearance.accent} onChange={(value) => set({ accent: value })} />
           <ColorField label="副强调色" value={appearance.accent2} onChange={(value) => set({ accent2: value })} />
         </div>
-        {appearance.backgroundMode !== 'black' && (
+        {appearance.backgroundMode === 'gradient' && (
           <div className="tf-inline-actions">
             <input
               ref={imageInput}
@@ -349,7 +420,7 @@ export const LookPanel = React.memo(function LookPanel(props: LookPanelProps): R
             )}
           </div>
         )}
-        {appearance.backgroundMode !== 'black' && appearance.backgroundImage && (
+        {appearance.backgroundMode === 'gradient' && appearance.backgroundImage && (
           <div className="tf-grid-2">
             <Slider label="背景压暗" value={appearance.backgroundImageDim} defaultValue={DEFAULT_APPEARANCE.backgroundImageDim} min={0} max={0.95} step={0.05} display={(v) => `${Math.round(v * 100)}%`} onChange={(value) => set({ backgroundImageDim: value })} />
             <Slider label="背景模糊" value={appearance.backgroundImageBlur} defaultValue={DEFAULT_APPEARANCE.backgroundImageBlur} min={0} max={30} step={1} unit="px" onChange={(value) => set({ backgroundImageBlur: value })} />
@@ -633,6 +704,30 @@ export const EffectsPanel = React.memo(function EffectsPanel(props: EffectsPanel
           <Slider label="特效时长" value={appearance.effectDuration} defaultValue={DEFAULT_APPEARANCE.effectDuration} min={0.25} max={1.4} step={0.05} unit="s" display={(v) => `${v.toFixed(2)} s`} onChange={(value) => set({ effectDuration: value })} />
           <Slider label="判定线闪光" value={appearance.hitFlash} defaultValue={DEFAULT_APPEARANCE.hitFlash} min={0} max={1} step={0.02} display={(v) => `${Math.round(v * 100)}%`} onChange={(value) => set({ hitFlash: value })} />
         </div>
+        {appearance.renderEngine === 'webgl' && (
+          <div className="tf-grid-2">
+            <Slider
+              label="特效尺寸倍率"
+              value={appearance.webglEffectScale}
+              defaultValue={DEFAULT_APPEARANCE.webglEffectScale}
+              min={0.5}
+              max={1.5}
+              step={0.05}
+              display={(v) => `${Math.round(v * 100)}%`}
+              onChange={(value) => set({ webglEffectScale: value })}
+            />
+            <Slider
+              label="3D 粒子密度"
+              value={appearance.webglParticleDensity}
+              defaultValue={DEFAULT_APPEARANCE.webglParticleDensity}
+              min={0}
+              max={2}
+              step={0.05}
+              display={(v) => (v <= 0.02 ? '关闭' : `${Math.round(v * 100)}%`)}
+              onChange={(value) => set({ webglParticleDensity: value })}
+            />
+          </div>
+        )}
       </CollapsibleGroup>
 
       <CollapsibleGroup title="判定线与参考线" badge={appearance.showHitLine ? `${appearance.hitLineWidth}px` : '隐藏'}>
@@ -678,14 +773,15 @@ export const EffectsPanel = React.memo(function EffectsPanel(props: EffectsPanel
 interface VideoPanelProps extends CommonProps {
   onVideo: (patch: Partial<VideoSettings>) => void;
   onExport: () => void;
+  onExportCueSheet: () => void;
   exporting: boolean;
 }
 
 const ASPECT_QUICK = [
   { id: '1080p', label: '16:9', sub: '横屏', width: 1920, height: 1080 },
+  { id: 'strip', label: '32:9', sub: '并列横幅', width: 1920, height: 540 },
   { id: 'portrait', label: '9:16', sub: '竖屏', width: 1080, height: 1920 },
   { id: 'square', label: '1:1', sub: '方形', width: 1080, height: 1080 },
-  { id: 'vertical', label: '4:5', sub: '竖版', width: 1080, height: 1350 },
 ] as const;
 
 export const VideoPanel = React.memo(function VideoPanel(props: VideoPanelProps): React.ReactElement {
@@ -781,8 +877,9 @@ export const VideoPanel = React.memo(function VideoPanel(props: VideoPanelProps)
             options={[
               { value: 'mp4', label: 'MP4' },
               { value: 'webm', label: 'WebM' },
+              { value: 'png-tar', label: 'PNG 序列' },
             ]}
-            onChange={(value) => props.onVideo({ container: value })}
+            onChange={(value) => props.onVideo({ container: value as ExportContainer })}
           />
         </div>
         <Select
@@ -813,9 +910,12 @@ export const VideoPanel = React.memo(function VideoPanel(props: VideoPanelProps)
           <div><span>声音来源</span><strong>{!video.includeAudio ? '静音' : props.loaded?.meta.hasBackingTrack ? '内置伴奏' : '合成器'}</strong></div>
         </div>
         <button type="button" className="tf-btn is-primary is-block" onClick={props.onExport} disabled={!props.loaded || props.exporting}>
-          {Icons.download} {props.exporting ? '正在导出…' : '导出视频'}
+          {Icons.download} {props.exporting ? '正在导出…' : '导出视频 / 透明序列'}
         </button>
-        <p className="tf-hint">离线逐帧渲染，不会录屏；导出期间请保持此标签页开启。</p>
+        <button type="button" className="tf-btn is-ghost is-block" onClick={props.onExportCueSheet} disabled={!props.loaded}>
+          {Icons.download} 导出时间轴 JSON（Baku / Blender 用）
+        </button>
+        <p className="tf-hint">离线逐帧渲染，不会录屏；PNG 序列打包为无损 RGBA .tar，支持 FFmpeg 一键转 ProRes 4444 透明通道视频。</p>
       </CollapsibleGroup>
     </div>
   );

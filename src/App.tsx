@@ -341,6 +341,7 @@ function ExportDialog(props: {
                 options={[
                   { value: 'mp4', label: 'MP4 · H.264' },
                   { value: 'webm', label: 'WebM · VP9' },
+                  { value: 'png-tar', label: 'PNG 透明序列 · .tar (RGBA)' },
                 ]}
                 onChange={(value) => props.onVideo({ container: value as VideoSettings['container'] })}
                 disabled={running}
@@ -370,8 +371,8 @@ function ExportDialog(props: {
               </div>
             </div>
 
-            {!('VideoEncoder' in window) && (
-              <p className="tf-warning">当前浏览器不支持 WebCodecs 离线编码，请使用 Chrome / Edge 或 Firefox 130+（远程访问需 HTTPS）。</p>
+            {video.container !== 'png-tar' && !('VideoEncoder' in window) && (
+              <p className="tf-warning">当前浏览器不支持 WebCodecs 离线编码，请使用 Chrome / Edge 或 Firefox 130+（或改选 PNG 透明序列）。</p>
             )}
             {state.error && <p className="tf-warning is-error">{state.error}</p>}
             <p className="tf-hint">导出与预览共用同一渲染管线；非录屏，成片无 UI 遮挡与掉帧。</p>
@@ -382,7 +383,7 @@ function ExportDialog(props: {
                 type="button"
                 className="tf-btn is-primary"
                 onClick={props.onStart}
-                disabled={!loaded || !('VideoEncoder' in window)}
+                disabled={!loaded || (video.container !== 'png-tar' && !('VideoEncoder' in window))}
               >
                 {Icons.download} 开始导出
               </button>
@@ -759,7 +760,11 @@ export function App(): React.ReactElement {
         },
         isCancelled: () => cancelRef.current,
       });
-      const extension = settingsRef.current.video.container === 'mp4' ? 'mp4' : 'webm';
+      const extension = settingsRef.current.video.container === 'mp4'
+        ? 'mp4'
+        : settingsRef.current.video.container === 'png-tar'
+          ? 'tar'
+          : 'webm';
       const base = sanitizeName(settingsRef.current.video.filename)
         || sanitizeName(`${loaded.meta.title || 'tabfall'}${loaded.meta.artist ? ` - ${loaded.meta.artist}` : ''}`)
         || 'tabfall';
@@ -783,6 +788,29 @@ export function App(): React.ReactElement {
       } else {
         setExportState((previous) => ({ ...previous, status: 'error', progress: 0, error: message }));
       }
+    }
+  }, [loaded, notify]);
+
+  const downloadCueSheet = React.useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || !loaded) return;
+    try {
+      const cue = engine.buildCurrentCueSheet();
+      const base = sanitizeName(settingsRef.current.video.filename)
+        || sanitizeName(`${loaded.meta.title || 'tabfall'}${loaded.meta.artist ? ` - ${loaded.meta.artist}` : ''}`)
+        || 'tabfall';
+      const blob = new Blob([JSON.stringify(cue, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${base}.cuesheet.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify('success', '时间轴 JSON 已导出（可直接驱动 Baku / Blender）');
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
     }
   }, [loaded, notify]);
 
@@ -952,7 +980,10 @@ export function App(): React.ReactElement {
           </div>
 
           <div className="tf-stage-body" ref={stageRef}>
-            <div className={`tf-preview-shell ${dragging ? 'is-dragging' : ''}`} style={{ width: fit.width, height: fit.height }}>
+            <div
+              className={`tf-preview-shell ${dragging ? 'is-dragging' : ''} ${settings.appearance.backgroundMode === 'transparent' ? 'is-transparent' : ''}`}
+              style={{ width: fit.width, height: fit.height }}
+            >
               <canvas
                 ref={canvasRef}
                 className="tf-canvas"
@@ -1096,6 +1127,7 @@ export function App(): React.ReactElement {
                 durationMs={totalDuration}
                 onVideo={updateVideo}
                 onExport={() => setExportOpen(true)}
+                onExportCueSheet={downloadCueSheet}
                 exporting={exportState.status === 'running'}
               />
             )}

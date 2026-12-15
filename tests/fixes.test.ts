@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as alphaTab from '@coderline/alphatab';
 import { computeExportFrameTime } from '../core/export-video';
 import { parseScore } from '../core/score-data';
+import { buildCueSheet, packTarArchive } from '../core/cue-sheet';
 import {
   bendDeflectionPx,
   computeGeometry,
@@ -72,7 +73,9 @@ test('every appearance preset explicitly declares backgroundMode', () => {
   assert.ok(APPEARANCE_PRESETS.length >= 6);
   for (const preset of APPEARANCE_PRESETS) {
     assert.ok(
-      preset.patch.backgroundMode === 'gradient' || preset.patch.backgroundMode === 'black',
+      preset.patch.backgroundMode === 'gradient'
+      || preset.patch.backgroundMode === 'black'
+      || preset.patch.backgroundMode === 'transparent',
       `preset ${preset.id} must declare backgroundMode`,
     );
   }
@@ -333,4 +336,38 @@ test('bend sampling, labels, and orientation-aware deflection math are monotone 
   const hGeom = computeGeometry(1920, 1080, track, hSettings);
   const hFull = bendDeflectionPx(4, hGeom, hSettings.appearance);
   assert.ok(hFull < 0, 'horizontal traditional tab bends upward (-Y)');
+});
+
+test('cue-sheet JSON builder and POSIX TAR packer emit valid, deterministic outputs', () => {
+  const raw = alphaTab.importer.ScoreLoader.loadAlphaTex('\\tempo 90 . 7.3{b (0 4)} 9.3.4 | 5.2.2');
+  const loaded = parseScore(raw, { fileName: 'unit.tex' });
+  const track = loaded.tracks[0];
+  const cue = buildCueSheet(loaded, track, { leadInSec: 1.5, outroSec: 1 });
+  assert.equal(cue.schema, 'tabfall.cuesheet.v1');
+  assert.equal(cue.fileName, 'unit.tex');
+  assert.equal(cue.timing.leadInSec, 1.5);
+  assert.equal(cue.timing.initialBpm, 90);
+  assert.equal(cue.notes.length, track.notes.length);
+  assert.ok(cue.notes[0].bendPoints && cue.notes[0].bendPoints.length >= 2);
+  assert.ok(cue.bars.length >= 1);
+
+  const payload = new TextEncoder().encode('hello tabfall alpha');
+  const tar = packTarArchive([{ name: 'frames/frame_00001.png', data: payload }]);
+  assert.equal(tar.byteLength, 512 + 512 + 1024);
+  const magic = new TextDecoder().decode(tar.subarray(257, 262));
+  assert.equal(magic, 'ustar');
+  const extracted = new TextDecoder().decode(tar.subarray(512, 512 + payload.byteLength));
+  assert.equal(extracted, 'hello tabfall alpha');
+});
+
+test('WebGL2 cinema and transparent overlay presets stay HUD-off and valid', () => {
+  assert.equal(DEFAULT_SETTINGS.appearance.renderEngine, 'canvas2d');
+  const cinema = APPEARANCE_PRESETS.find((p) => p.id === 'cinema-amber');
+  const overlay = APPEARANCE_PRESETS.find((p) => p.id === 'alpha-overlay');
+  assert.ok(cinema && cinema.patch.renderEngine === 'webgl');
+  assert.ok(overlay && overlay.patch.renderEngine === 'webgl' && overlay.patch.backgroundMode === 'transparent');
+  for (const preset of [cinema, overlay]) {
+    assert.equal('showTitle' in preset.patch, false);
+    assert.equal('combo' in preset.patch, false);
+  }
 });
