@@ -240,6 +240,13 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 .tf-btn.is-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 28px rgba(62, 232, 255, 0.32); }
 .tf-btn.is-small { height: 29px; padding: 0 10px; font-size: 11px; }
 .tf-btn.is-block { width: 100%; height: 40px; margin-top: 12px; }
+.tf-btn.is-compact { height: 31px; padding: 0 8px; font-size: 11.5px; gap: 5px; white-space: nowrap; }
+.tf-config-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
 .tf-text-btn {
   display: inline-flex;
   align-items: center;

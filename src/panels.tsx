@@ -774,6 +774,9 @@ interface VideoPanelProps extends CommonProps {
   onVideo: (patch: Partial<VideoSettings>) => void;
   onExport: () => void;
   onExportCueSheet: () => void;
+  onExportConfig: () => void;
+  onImportConfig: () => void;
+  onCopyConfig: () => void;
   exporting: boolean;
 }
 
@@ -916,6 +919,21 @@ export const VideoPanel = React.memo(function VideoPanel(props: VideoPanelProps)
           {Icons.download} 导出时间轴 JSON（Baku / Blender 用）
         </button>
         <p className="tf-hint">离线逐帧渲染，不会录屏；PNG 序列打包为无损 RGBA .tar，支持 FFmpeg 一键转 ProRes 4444 透明通道视频。</p>
+      </CollapsibleGroup>
+
+      <CollapsibleGroup title="配置方案（复用 / AI 生成）" badge=".tabfall.json">
+        <div className="tf-config-actions">
+          <button type="button" className="tf-btn is-ghost is-compact" onClick={props.onExportConfig}>
+            {Icons.download} 导出配置
+          </button>
+          <button type="button" className="tf-btn is-ghost is-compact" onClick={props.onImportConfig}>
+            {Icons.upload} 导入配置
+          </button>
+          <button type="button" className="tf-btn is-ghost is-compact" onClick={props.onCopyConfig}>
+            {Icons.copy} 复制 JSON
+          </button>
+        </div>
+        <p className="tf-hint">导入 .tabfall.json（或直接拖进页面）即可在网页端还原一致参数，或把 JSON 发给 AI Agent 批量生成同风格视频。</p>
       </CollapsibleGroup>
     </div>
   );

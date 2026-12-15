@@ -423,4 +423,5 @@ export const Icons = {
   volume: <Icon path={<><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 6a8.5 8.5 0 0 1 0 12" /></>} />,
   volumeMuted: <Icon path={<><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="m22 9-6 6M16 9l6 6" /></>} />,
   panelRight: <Icon path={<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></>} />,
+  copy: <Icon path={<><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>} />,
 };

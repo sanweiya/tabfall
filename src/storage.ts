@@ -1,10 +1,7 @@
+import { normalizeProjectSettings } from '../core/config';
 import {
-  DEFAULT_APPEARANCE,
-  DEFAULT_LAYOUT,
   DEFAULT_SETTINGS,
-  DEFAULT_VIDEO,
   RESOLUTIONS,
-  type AppearanceSettings,
   type LaneNote,
   type ProjectSettings,
 } from '../core/types';
@@ -63,52 +60,7 @@ export function loadSettings(): ProjectSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultSettings();
-    const parsed = JSON.parse(raw) as Partial<ProjectSettings>;
-    const rawMode = String((parsed.appearance as any)?.noteColorMode ?? '');
-    const migratedColorMode = rawMode === 'uniform' || rawMode === 'voice' || rawMode === 'key'
-      ? rawMode
-      : (rawMode === 'accent' ? 'uniform' : DEFAULT_APPEARANCE.noteColorMode);
-    const rawBg = String((parsed.appearance as any)?.backgroundMode ?? '');
-    const migratedBg = rawBg === 'gradient' || rawBg === 'black' || rawBg === 'transparent'
-      ? rawBg
-      : DEFAULT_APPEARANCE.backgroundMode;
-    const rawEngine = String((parsed.appearance as any)?.renderEngine ?? '');
-    const migratedEngine = rawEngine === 'webgl' || rawEngine === 'canvas2d'
-      ? rawEngine
-      : DEFAULT_APPEARANCE.renderEngine;
-    const appearance: AppearanceSettings = {
-      ...JSON.parse(JSON.stringify(DEFAULT_APPEARANCE)),
-      ...(parsed.appearance ?? {}),
-      noteColorMode: migratedColorMode,
-      backgroundMode: migratedBg,
-      renderEngine: migratedEngine,
-      // Data URLs are intentionally session-only: a large background photo
-      // would blow through the localStorage quota and break saving.
-      backgroundImage: null,
-    };
-    if (!Array.isArray(appearance.voiceColors) || appearance.voiceColors.length < 4) {
-      appearance.voiceColors = [...DEFAULT_APPEARANCE.voiceColors];
-    }
-    if (!Array.isArray(appearance.keyColors) || appearance.keyColors.length < 12) {
-      appearance.keyColors = [...DEFAULT_APPEARANCE.keyColors];
-    }
-    if (!Array.isArray(appearance.stringColors) || appearance.stringColors.length < 8) {
-      appearance.stringColors = [...DEFAULT_APPEARANCE.stringColors];
-    }
-    const layout = {
-      ...DEFAULT_LAYOUT,
-      ...(parsed.layout ?? {}),
-      orientation: parsed.layout?.orientation === 'horizontal' ? 'horizontal' as const : 'vertical' as const,
-    };
-    const rawContainer = String((parsed.video as any)?.container ?? '');
-    const migratedContainer = rawContainer === 'mp4' || rawContainer === 'webm' || rawContainer === 'png-tar'
-      ? rawContainer
-      : DEFAULT_VIDEO.container;
-    return {
-      layout,
-      appearance,
-      video: { ...DEFAULT_VIDEO, ...(parsed.video ?? {}), container: migratedContainer },
-    };
+    return normalizeProjectSettings(JSON.parse(raw));
   } catch {
     return defaultSettings();
   }

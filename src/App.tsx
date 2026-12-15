@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { parseTabfallConfig, serializeTabfallConfig } from '../core/config';
 import { LaneEngine } from '../core/engine';
 import { estimateExportDurationMs } from '../core/export-video';
 import { DEMO_TEX } from '../core/demo';
@@ -422,6 +423,7 @@ export function App(): React.ReactElement {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const stageRef = React.useRef<HTMLDivElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const configInputRef = React.useRef<HTMLInputElement | null>(null);
   const engineRef = React.useRef<LaneEngine | null>(null);
   const cancelRef = React.useRef<boolean>(false);
   const toastTimer = React.useRef<number>(0);
@@ -814,6 +816,81 @@ export function App(): React.ReactElement {
     }
   }, [loaded, notify]);
 
+  const configLabel = React.useCallback((): string => {
+    const app = settingsRef.current.appearance;
+    const presetLabel = APPEARANCE_PRESETS.find((p) => p.id === app.preset)?.label;
+    const scoreTitle = loaded?.meta.title?.trim();
+    return scoreTitle
+      ? `${scoreTitle} (${presetLabel ?? app.preset})`
+      : (presetLabel ?? app.preset ?? 'tabfall-style');
+  }, [loaded]);
+
+  const downloadConfig = React.useCallback(() => {
+    try {
+      const label = configLabel();
+      const json = serializeTabfallConfig(settingsRef.current, { name: label });
+      const base = sanitizeName(settingsRef.current.video.filename)
+        || sanitizeName(loaded?.meta.title || '')
+        || sanitizeName(settingsRef.current.appearance.preset || 'tabfall')
+        || 'tabfall';
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${base}.tabfall.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify('success', '配置已导出（.tabfall.json）');
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    }
+  }, [configLabel, loaded, notify]);
+
+  const copyConfigJson = React.useCallback(async () => {
+    try {
+      const json = serializeTabfallConfig(settingsRef.current, { name: configLabel() });
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(json);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = json;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      notify('success', '配置 JSON 已复制到剪贴板，可直接发给 AI Agent');
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : '复制失败，请使用导出配置');
+    }
+  }, [configLabel, notify]);
+
+  const openConfigPicker = React.useCallback(() => {
+    configInputRef.current?.click();
+  }, []);
+
+  const importConfigFile = React.useCallback(async (file: File) => {
+    try {
+      const text = await file.text();
+      const { settings: imported, name, warnings } = parseTabfallConfig(text);
+      setSettings(imported);
+      const suffix = warnings.length > 0 ? `（${warnings[0]}）` : '';
+      notify('success', `已导入配置${name ? `：${name}` : ''}${suffix}`);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : '导入配置失败');
+    }
+  }, [notify]);
+
+  const onConfigInput = React.useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) void importConfigFile(file);
+  }, [importConfigFile]);
+
   const downloadResult = React.useCallback(() => {
     if (!exportState.url) return;
     const anchor = document.createElement('a');
@@ -855,7 +932,13 @@ export function App(): React.ReactElement {
         dragDepth.current = 0;
         setDragging(false);
         const file = event.dataTransfer.files?.[0];
-        if (file) loadFile(file);
+        if (!file) return;
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.json') || file.type === 'application/json') {
+          void importConfigFile(file);
+        } else {
+          loadFile(file);
+        }
       }}
     >
       <input
@@ -864,6 +947,13 @@ export function App(): React.ReactElement {
         accept=".gp,.gp3,.gp4,.gp5,.gpx,.gp7,.gp8,.musicxml,.mxl,.xml,.tex,.alphatex"
         hidden
         onChange={onFileInput}
+      />
+      <input
+        ref={configInputRef}
+        type="file"
+        accept=".json,.tabfall.json,application/json"
+        hidden
+        onChange={onConfigInput}
       />
       <div ref={hostRef} aria-hidden="true" />
 
@@ -991,7 +1081,7 @@ export function App(): React.ReactElement {
                 aria-label="音游风格六线谱预览"
               />
               <StageOverlay status={status} loaded={loaded} ready={ready} onOpen={openFilePicker} />
-              {dragging && <div className="tf-drop-hint">{Icons.uploadCloud}<strong>松开以载入曲谱</strong><small>GP3 / GP4 / GP5 / GPX / MusicXML / AlphaTex</small></div>}
+              {dragging && <div className="tf-drop-hint">{Icons.uploadCloud}<strong>松开以载入曲谱或配置</strong><small>GP3–GP8 / MusicXML / AlphaTex / .tabfall.json</small></div>}
             </div>
           </div>
 
@@ -1128,6 +1218,9 @@ export function App(): React.ReactElement {
                 onVideo={updateVideo}
                 onExport={() => setExportOpen(true)}
                 onExportCueSheet={downloadCueSheet}
+                onExportConfig={downloadConfig}
+                onImportConfig={openConfigPicker}
+                onCopyConfig={() => { void copyConfigJson(); }}
                 exporting={exportState.status === 'running'}
               />
             )}

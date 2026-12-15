@@ -1559,10 +1559,18 @@ export class WebGLLaneRenderer {
     for (let i = 0; i < visibleNotes.length && noteUsed < MAX_NOTES; i += 1) {
       const { note, px, py, color } = visibleNotes[i];
       const age = clockMs - note.timeMs;
-      const pastFade = age > 0 ? clamp01(1 - age / 140) : 1;
+      const pastT = age > 0 ? clamp01(age / 180) : 0;
+      if (pastT >= 0.99) continue;
+
+      // Primary smooth fade-out after crossing the playhead, accompanied by a
+      // gentle, unhurried shrink (1.0 -> ~0.52) so scaling supports rather than dominates.
+      const pastScale = age > 0 ? 1 - 0.48 * Math.pow(pastT, 1.15) : 1;
+      const pastFade = age > 0 ? Math.pow(1 - pastT, 1.15) : 1;
       if (pastFade <= 0.01) continue;
 
-      const hitProximity = Math.exp(-Math.pow(age / 70, 2));
+      const hitProximity = age > 0
+        ? Math.exp(-Math.pow(age / 55, 2))
+        : Math.exp(-Math.pow(age / 70, 2));
       const visual = this.notePool[noteUsed++];
       visual.group.visible = true;
 
@@ -1583,9 +1591,10 @@ export class WebGLLaneRenderer {
       if (visual.rimMesh.geometry !== rimGeo) visual.rimMesh.geometry = rimGeo;
 
       const pop = 1 + hitProximity * 0.16 * clamp01(appearance.hitFlash + 0.25);
-      const sx = (shapeKey === 'circle' || shapeKey === 'diamond' ? Math.max(baseScaleX, baseScaleY) : baseScaleX) * pop;
-      const sy = (shapeKey === 'circle' || shapeKey === 'diamond' ? Math.max(baseScaleX, baseScaleY) : baseScaleY) * pop;
-      const zLift = 0.07 + hitProximity * 0.10;
+      const scaleFactor = pop * pastScale;
+      const sx = (shapeKey === 'circle' || shapeKey === 'diamond' ? Math.max(baseScaleX, baseScaleY) : baseScaleX) * scaleFactor;
+      const sy = (shapeKey === 'circle' || shapeKey === 'diamond' ? Math.max(baseScaleX, baseScaleY) : baseScaleY) * scaleFactor;
+      const zLift = 0.07 * pastScale + hitProximity * 0.10 * pastScale;
 
       visual.group.position.set(pxToWorldX(px, width), pxToWorldY(py, height), zLift);
       visual.group.scale.set(sx, sy, Math.min(sx, sy));
