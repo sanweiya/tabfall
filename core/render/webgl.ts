@@ -65,6 +65,11 @@ function easeOutQuint(t: number): number {
   return 1 - p * p * p * p * p;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /** Deterministic PRNG seeded by integer (keeps preview & offline export 100% identical). */
 function hash01(seed: number): number {
   let x = (seed | 0) ^ 0x9e3779b9;
@@ -321,12 +326,10 @@ const VoidFluidShader = {
       vec3 deepIndigo = vec3(0.008, 0.014, 0.036);
       vec3 fluidCol = mix(deepIndigo, uAccent2 * 0.16, curl * 0.65);
       fluidCol = mix(fluidCol, uAccent * 0.12, ridge * 0.55);
-      fluidCol += mix(uAccent2, uAccent, 0.45) * fineSilk * (0.048 + uEnergy * 0.035);
+      fluidCol += mix(uAccent2, uAccent, 0.45) * fineSilk * 0.052;
 
-      // Gentle breathing pulse localized smoothly near the hit gate
-      vec2 dGate = (vUv - uHitUv) * vec2(uAspect, 1.0);
-      float gatePulse = exp(-dot(dGate, dGate) * 4.2) * (0.025 + uEnergy * 0.045);
-      vec3 col = base * 0.65 + fluidCol * (0.48 + uGlow * 0.42) * uFluid + uAccent * gatePulse * uGlow;
+      // Distant cosmic void: never illuminated or flashed by foreground note hits
+      vec3 col = base * 0.65 + fluidCol * (0.48 + uGlow * 0.42) * uFluid;
 
       gl_FragColor = vec4(col, 1.0);
     }
@@ -1090,7 +1093,7 @@ export class WebGLLaneRenderer {
 
     this.updateCamera(geometry, settings, frame, hitEnergy);
     this.rimLight.color.copy(accent);
-    this.rimLight.intensity = 1.6 + hitEnergy * 1.1;
+    this.rimLight.intensity = 1.7;
 
     // 1. Update Deep Void + Dynamic Fluid backdrop uniforms
     this.syncBackgroundTexture(assets.backgroundImage);
@@ -1267,19 +1270,21 @@ export class WebGLLaneRenderer {
       this.ribbonsAdditive.pushStrip(veilPts);
       this.ribbonsAdditive.pushStrip(corePts);
 
-      // Subtle liquid-light focal glint ONLY when a string is actively struck (no resting squares!)
+      // Subtle liquid-light focal glint ONLY when a string is actively struck (soft, non-strobing)
       for (let i = 0; i < stringCount; i += 1) {
         const energy = stringEnergies[i] ?? 0;
         if (energy > 0.08) {
           const wx = horizontal ? hitWX : pxToWorldX(geometry.stringXs[i] ?? geometry.cx, width);
           const wy = horizontal ? pxToWorldY(geometry.stringYs[i] ?? geometry.cy, height) : hitWY;
-          const glintR = geometry.noteH * WORLD_SCALE * (0.12 + energy * 0.18);
+          const softEnergy = energy * energy;
+          const glintR = geometry.noteH * WORLD_SCALE * (0.14 + energy * 0.20);
+          const glintCol = hitColor.clone().lerp(whiteWarm, 0.42);
           this.ribbonsAdditive.pushDisc(
             wx, wy, 0.09, glintR, 18,
-            whiteWarm.r * (0.85 + energy * 0.45),
-            whiteWarm.g * (0.82 + energy * 0.42),
-            whiteWarm.b * (0.76 + energy * 0.38),
-            clamp01(energy * 0.58),
+            glintCol.r * (0.76 + energy * 0.22),
+            glintCol.g * (0.76 + energy * 0.22),
+            glintCol.b * (0.76 + energy * 0.22),
+            clamp01(softEnergy * 0.32),
           );
         }
       }
@@ -1645,14 +1650,28 @@ export class WebGLLaneRenderer {
         const acc = accent2.clone();
         const white = new THREE.Color(0xffffff);
 
+        const chordDamp = 1 / Math.pow(Math.max(1, note.chordSize), 0.26);
+
         if (appearance.hitEffect === 'phigros') {
-          // Compact, tighter Phigros geometry (~72% scale so it feels crisp & rhythmic!)
+          // Compact, tighter Phigros geometry (~72% scale) with vivid, silky HDR glow clearly above notes & playhead
           const phiScale = effScale * 0.72;
-          // 1. Subtle flat translucent outer halo disc & central disc
+          // Snappy-yet-smooth rise (~25ms glow, ~12ms geometry) keeps impact punchy without harsh 1-frame pops
+          const geomAttack = smoothstep(0, 0.025, p);
+          const glowAttack = smoothstep(0, 0.055, p);
+          const softLife = Math.pow(life, 1.08);
+          const glowEnv = glowAttack * softLife * chordDamp;
+
+          // 1. Radiant velvet glow halo + flat inner discs
+          const velvetGlowR = unitW * (26 + 56 * grow) * phiScale;
+          this.ribbonsAdditive.pushDisc(
+            hx, hy, 0.105, velvetGlowR, 28,
+            col.r * 1.32, col.g * 1.32, col.b * 1.32,
+            glowEnv * 0.34 * fxIntensity,
+          );
           const outerHaloR = unitW * (21 + 51 * grow) * phiScale;
-          this.vfxFlatLayer.pushDisc(hx, hy, 0.11, outerHaloR, 28, acc.r, acc.g, acc.b, life * 0.14 * fxIntensity);
+          this.vfxFlatLayer.pushDisc(hx, hy, 0.11, outerHaloR, 28, acc.r, acc.g, acc.b, geomAttack * softLife * 0.16 * fxIntensity);
           const innerDiscR = unitW * (9 + 9 * fxIntensity) * phiScale;
-          this.vfxFlatLayer.pushDisc(hx, hy, 0.12, innerDiscR, 20, col.r, col.g, col.b, life * 0.30);
+          this.vfxFlatLayer.pushDisc(hx, hy, 0.12, innerDiscR, 20, col.r * 1.15, col.g * 1.15, col.b * 1.15, glowEnv * 0.34);
 
           const squareSide = unitW * (51 + 64 * fxIntensity) * (0.78 + 1.68 * grow) * phiScale;
           const halfSq = squareSide * 0.5;
@@ -1662,17 +1681,17 @@ export class WebGLLaneRenderer {
           this.vfxFlatLayer.pushHollowSquare(
             hx, hy, 0.14,
             halfDia, Math.max(0.013, unitW * 2.7), Math.PI * 0.25,
-            acc.r * 1.1, acc.g * 1.1, acc.b * 1.1, life * 0.62,
+            acc.r * 1.28, acc.g * 1.28, acc.b * 1.28, geomAttack * softLife * 0.72,
           );
 
           // 3. Razor-thin Axis-aligned Square outline
           this.vfxFlatLayer.pushHollowSquare(
             hx, hy, 0.15,
             halfSq, Math.max(0.016, unitW * 3.4), 0,
-            col.r * 1.12, col.g * 1.12, col.b * 1.12, life * 0.94,
+            col.r * 1.38, col.g * 1.38, col.b * 1.38, geomAttack * softLife * 0.95,
           );
 
-          // 4. Signature Phigros Two Opposite Rotating Broken Arcs — DEDICATED LUMINOUS HDR GLOW!
+          // 4. Signature Phigros Two Opposite Rotating Broken Arcs — VIVID LUMINOUS HDR GLOW!
           const seedDeg = Math.floor(hash01(note.id * 73) * 360);
           const arcRot = p * 2.4 + (seedDeg * Math.PI) / 1800;
           const arcRadius = squareSide * 0.62;
@@ -1681,26 +1700,32 @@ export class WebGLLaneRenderer {
             const start = arcRot - 0.62 + Math.PI * k;
             const arcBase = k === 0 ? col : acc;
             const arcBright = arcBase.clone().lerp(white, 0.28);
-            // Soft HDR additive halo ribbon strictly around the rotating broken arcs!
+            // Wide, luminous velvet HDR halo ribbon strictly around the rotating broken arcs
             this.ribbonsAdditive.pushArc(
               hx, hy, 0.155,
-              arcRadius, arcHalfW * 2.7,
-              start - 0.04, start + 1.54, 22,
-              arcBase.r * 1.25, arcBase.g * 1.25, arcBase.b * 1.25, life * (k === 0 ? 0.55 : 0.46),
+              arcRadius, arcHalfW * 3.1,
+              start - 0.05, start + 1.55, 22,
+              arcBase.r * 1.38, arcBase.g * 1.38, arcBase.b * 1.38, glowEnv * (k === 0 ? 0.56 : 0.48),
             );
-            // Crisp luminous HDR core arc
+            // Radiant HDR core arc (clearly brighter than notes & playhead)
             this.ribbonsAdditive.pushArc(
               hx, hy, 0.165,
               arcRadius, arcHalfW,
               start, start + 1.5, 22,
-              arcBright.r * 1.55, arcBright.g * 1.55, arcBright.b * 1.55, life * (k === 0 ? 0.96 : 0.88),
+              arcBright.r * 1.68, arcBright.g * 1.68, arcBright.b * 1.68,
+              (0.35 + 0.65 * glowAttack) * softLife * (k === 0 ? 0.96 : 0.88) * chordDamp,
             );
           }
 
-          // 5. Crisp fast-fading center pin-dot
-          const dotAlpha = Math.max(0, 1 - p * 2.4);
+          // 5. Crisp luminous center pin-dot
+          const dotAlpha = smoothstep(0, 0.03, p) * Math.max(0, 1 - p * 2.1) * 0.90 * chordDamp;
           if (dotAlpha > 0.01) {
-            this.vfxFlatLayer.pushDisc(hx, hy, 0.17, Math.max(0.016, unitW * (2.2 + 1.8 * fxIntensity) * phiScale), 12, 1, 1, 1, dotAlpha);
+            const dotCol = col.clone().lerp(white, 0.72);
+            this.vfxFlatLayer.pushDisc(
+              hx, hy, 0.17,
+              Math.max(0.016, unitW * (2.3 + 1.7 * fxIntensity) * phiScale), 12,
+              dotCol.r * 1.45, dotCol.g * 1.45, dotCol.b * 1.45, dotAlpha,
+            );
           }
 
           // 6. Faithful Phigros Rotating Flat Square Shards (compact spread + rich count)
@@ -1719,9 +1744,9 @@ export class WebGLLaneRenderer {
             const sz = 0.17 + (hash01(seed + 5) - 0.3) * 0.45 * pt;
             const size = unitW * (4.8 + 9.2 * hash01(seed + 6)) * (1 - pt * 0.28) * fxSizeScale;
             const spin = (hash01(seed + 7) - 0.5) * 5.2 + pt * 2.8;
-            const sAlpha = (1 - pt) * 0.88;
+            const sAlpha = smoothstep(0, 0.04, pt) * (1 - pt) * 0.92;
             const sCol = k % 4 === 1 ? white : (k % 2 === 0 ? col : acc);
-            this.vfxFlatLayer.pushRotatedSquare(sx, sy, sz, size * 0.5, spin, sCol.r * 1.15, sCol.g * 1.15, sCol.b * 1.15, sAlpha);
+            this.vfxFlatLayer.pushRotatedSquare(sx, sy, sz, size * 0.5, spin, sCol.r * 1.24, sCol.g * 1.24, sCol.b * 1.24, sAlpha);
           }
         } else if (appearance.hitEffect === 'prism') {
           // Chromatic rotating hexagons + tumbling crystal facets
@@ -1842,9 +1867,10 @@ export class WebGLLaneRenderer {
           this.particlePositions[pi + 1] = pyW;
           this.particlePositions[pi + 2] = pzW;
 
-          const twinkle = 0.72 + 0.28 * Math.sin(clockMs * 0.025 + seed);
+          const pAttack = smoothstep(0, 0.05, pt);
+          const twinkle = 0.88 + 0.12 * Math.sin(clockMs * 0.008 + seed);
           const pCol = k % 4 === 0 ? white : (k % 3 === 0 ? acc : col);
-          const fade = Math.pow(1 - pt, 1.35) * 1.28 * twinkle;
+          const fade = pAttack * Math.pow(1 - pt, 1.30) * 1.25 * twinkle * chordDamp;
           this.particleColors[pi] = pCol.r * fade;
           this.particleColors[pi + 1] = pCol.g * fade;
           this.particleColors[pi + 2] = pCol.b * fade;
@@ -1866,12 +1892,12 @@ export class WebGLLaneRenderer {
 
     // 9. Steady, Silky Optical Bloom (rich steady luminosity, ZERO harsh strobe flashes!)
     const bloomStrength = clamp(appearance.webglBloom ?? 0.9, 0, 2.2);
-    this.bloomPass.strength = bloomStrength * (0.28 + hitEnergy * 0.04);
-    this.bloomPass.radius = 0.42;
-    this.bloomPass.threshold = 0.78;
+    this.bloomPass.strength = bloomStrength * 0.32;
+    this.bloomPass.radius = 0.50;
+    this.bloomPass.threshold = 0.72;
 
     const chromaticSetting = clamp01(appearance.webglChromatic ?? 0.32);
-    this.finishPass.uniforms.uChromatic.value = chromaticSetting * (0.0007 + hitEnergy * 0.0014);
+    this.finishPass.uniforms.uChromatic.value = chromaticSetting * 0.0008;
     this.finishPass.uniforms.uVignette.value = isTransparent || isBlack ? 0 : 0.22;
     this.finishPass.uniforms.uTransparent.value = isTransparent ? 1.0 : 0.0;
     this.finishPass.uniforms.uBlackEdgeFade.value = isBlack ? 1.0 : 0.0;
